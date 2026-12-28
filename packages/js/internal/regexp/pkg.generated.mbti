@@ -65,9 +65,7 @@ pub struct Regex {
 pub fn[T : TextInput] Regex::exec(Self, T, UInt64, Array[Int64], Scratch, UInt64) -> Outcome
 pub fn Regex::weight(Self) -> UInt64
 
-pub struct Scratch {
-  // private fields
-}
+type Scratch
 pub fn Scratch::new() -> Self
 pub fn Scratch::set_limits(Self, Int32, UInt64) -> Unit
 pub fn Scratch::shrink(Self) -> Unit

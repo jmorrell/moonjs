@@ -169,9 +169,7 @@ pub(all) struct Decimal {
 }
 
 #derive(Eq, @debug.Debug)
-pub struct ExactSum {
-  // private fields
-}
+type ExactSum
 pub fn ExactSum::add(Self, Double) -> Unit
 pub fn ExactSum::new() -> Self
 pub fn ExactSum::value(Self) -> Double

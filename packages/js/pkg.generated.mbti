@@ -58,9 +58,7 @@ pub(all) struct Args {
   argc : UInt32
 }
 
-pub struct CompiledScript {
-  // private fields
-}
+type CompiledScript
 pub fn CompiledScript::from_bytes(Bytes) -> Self raise JsError
 pub fn CompiledScript::to_bytes(Self) -> Bytes
 
@@ -139,9 +137,7 @@ pub(all) struct Root {
   gen : UInt32
 }
 
-pub struct Runtime {
-  // private fields
-}
+type Runtime
 pub fn Runtime::add_module_bytes(Self, String, Bytes) -> Unit
 pub fn Runtime::add_module_object(Self, String, Value) -> Unit
 pub fn Runtime::add_module_program(Self, String, @parse.Program) -> Unit
@@ -226,9 +222,7 @@ pub(all) struct SandboxLimits {
 pub fn SandboxLimits::default() -> Self
 
 #alias(CodeModeSandbox)
-pub struct SandboxSession {
-  // private fields
-}
+type SandboxSession
 pub fn SandboxSession::current_result(Self) -> SandboxStepResult
 pub fn SandboxSession::dispose(Self) -> Unit
 pub fn SandboxSession::from_bytes(Bytes, limits? : SandboxLimits, expected_namespaces? : Map[String, Array[(String, Int32)]]?, bridge? : &JsHostBridge, expected_web_globals? : Bool?) -> Self raise JsError
