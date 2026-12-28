@@ -1367,13 +1367,25 @@ await test("19. Round-5 convergence hardening: stackless cancel, module retry/TD
       builtins: ["js-string"],
       importedStringConstants: "wasm:js/string-constants",
     });
-    const inst = await WebAssembly.instantiate(mod, {
+    const imports = {
       moonjs_host: {
         call_host: () => "E:unused",
         check_cancelled: () => 0,
         intl_call: () => "",
       },
-    });
+    };
+    const stringConstants = Object.create(null);
+    let hasStringConstants = false;
+    for (const imp of WebAssembly.Module.imports(mod)) {
+      if (imp.module === "wasm:js/string-constants") {
+        stringConstants[imp.name] = imp.name;
+        hasStringConstants = true;
+      }
+    }
+    if (hasStringConstants) {
+      imports["wasm:js/string-constants"] = stringConstants;
+    }
+    const inst = await WebAssembly.instantiate(mod, imports);
     const h = inst.exports.sandbox_create(1, 10_000_000, 0, 16 * 1024 * 1024, 16 * 1024 * 1024, 1_000_000, 1024, 256, 1);
     try {
       const env1 = JSON.parse(
