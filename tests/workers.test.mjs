@@ -1,0 +1,189 @@
+#!/usr/bin/env node
+// Real Cloudflare Workers (`workerd`) E2E test for `@jmorrell/moonjs/workers`.
+// Uses `WORKERD_BIN` or `workerd` on PATH if present, otherwise installs `workerd`
+// in an isolated temp directory and cleans up afterward.
+
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(__dirname, "..");
+
+function findFreePort() {
+  return new Promise((res, rej) => {
+    const srv = createServer();
+    srv.unref();
+    srv.on("error", rej);
+    srv.listen(0, "127.0.0.1", () => {
+      const addr = srv.address();
+      srv.close(() => res(addr.port));
+    });
+  });
+}
+
+function findWorkerdInDir(dir) {
+  const cfDir = join(dir, "node_modules/@cloudflare");
+  try {
+    for (const entry of readdirSync(cfDir)) {
+      if (entry.startsWith("workerd-")) {
+        return join(cfDir, entry, "bin/workerd");
+      }
+    }
+  } catch {}
+  return null;
+}
+
+const workDir = mkdtempSync(join(tmpdir(), "moonjs-workerd-"));
+let child = null;
+
+try {
+  let workerdBin = process.env.WORKERD_BIN || null;
+  if (!workerdBin) {
+    try {
+      workerdBin = execFileSync("which", ["workerd"], { encoding: "utf8" }).trim() || null;
+    } catch {}
+  }
+  if (!workerdBin) {
+    writeFileSync(join(workDir, "package.json"), JSON.stringify({ name: "workerd-test", private: true, type: "module" }));
+    execFileSync("npm", ["install", "--no-audit", "--no-fund", "workerd"], { cwd: workDir, stdio: "ignore" });
+    workerdBin = findWorkerdInDir(workDir);
+  }
+  if (!workerdBin) {
+    throw new Error("Could not locate workerd binary");
+  }
+
+  cpSync(join(ROOT, "dist"), join(workDir, "moonjs_pkg"), { recursive: true });
+
+  const workerSrc = `
+import { createEngine, Runtime, Sandbox, SandboxError } from "./moonjs_pkg/workers.js";
+
+export default {
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.pathname === "/runtime") {
+      const rt = Runtime.make({
+        maxSteps: 500_000,
+        maxMemoryBytes: 8 * 1024 * 1024,
+        globals: {
+          edge: { greet: async (name) => "hello-from-workerd:" + name },
+        },
+      });
+      const res = await rt.execute(\`
+        console.log("in-workerd");
+        const msg = await edge.greet("moonjs");
+        const u = new URL("https://workers.example/v1/test?k=1");
+        u.searchParams.append("ok", "yes");
+        const dec = new TextDecoder().decode(new TextEncoder().encode(u.href));
+        const eur = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(19.95);
+        const ny = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", hour12: false }).format(new Date("2026-01-15T12:00:00Z"));
+        return { msg, dec, eur, ny, noFetch: typeof fetch === "undefined", noCaches: typeof caches === "undefined", noSetTimeout: typeof setTimeout === "undefined" };
+      \`);
+      return Response.json(res);
+    }
+    if (url.pathname === "/resumable") {
+      const code = \`
+        const u = new URL("https://durable.example/job");
+        const ok = await tools.approve("ship");
+        u.searchParams.set("status", ok ? "shipped" : "cancelled");
+        return u.href;
+      \`;
+      const s1 = await Sandbox.start(code, { namespaces: { tools: ["approve"] } });
+      const snap = s1.toBytes();
+      const pid = s1.pendingCalls[0].promiseId;
+      s1.destroy();
+      const s2 = await Sandbox.fromBytes(snap);
+      s2.step([{ promiseId: pid, ok: true, value: true }]);
+      const out = { status: s2.status, value: s2.value, snapBytes: snap.byteLength };
+      s2.destroy();
+      return Response.json(out);
+    }
+    if (url.pathname === "/containment") {
+      const engine = await createEngine();
+      const sb = engine.createSandbox({ limits: { maxSteps: 20_000 } });
+      try {
+        sb.eval("try { while (true) {} } catch { 'escaped' }");
+        return Response.json({ blocked: false });
+      } catch (e) {
+        return Response.json({ blocked: e instanceof SandboxError && e.terminated === true, message: e.message });
+      } finally {
+        sb.destroy();
+      }
+    }
+    return new Response("not found", { status: 404 });
+  },
+};
+`;
+  writeFileSync(join(workDir, "worker.mjs"), workerSrc);
+
+  const port = await findFreePort();
+  const capnp = `using Workerd = import "/workerd/workerd.capnp";
+
+const config :Workerd.Config = (
+  services = [ (name = "main", worker = .moonjsWorker) ],
+  sockets = [ ( name = "http", address = "127.0.0.1:${port}", http = (), service = "main" ) ]
+);
+
+const moonjsWorker :Workerd.Worker = (
+  modules = [
+    (name = "worker.mjs", esModule = embed "worker.mjs"),
+    (name = "moonjs_pkg/workers.js", esModule = embed "moonjs_pkg/workers.js"),
+    (name = "moonjs_pkg/core.js", esModule = embed "moonjs_pkg/core.js"),
+    (name = "moonjs_pkg/intl.js", esModule = embed "moonjs_pkg/intl.js"),
+    (name = "moonjs_pkg/moonjs.wasm", wasm = embed "moonjs_pkg/moonjs.wasm"),
+  ],
+  compatibilityDate = "2026-12-01",
+  compatibilityFlags = ["wasm_esm_integration_builtins"],
+);
+`;
+  writeFileSync(join(workDir, "workerd.capnp"), capnp);
+
+  child = spawn(workerdBin, ["serve", join(workDir, "workerd.capnp")], {
+    cwd: workDir,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  const base = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 50; i++) {
+    try {
+      const res = await fetch(`${base}/containment`);
+      if (res.ok) break;
+    } catch {}
+    await new Promise((r) => setTimeout(r, 100));
+  }
+
+  console.log("=== MoonJS Cloudflare Workers (workerd) E2E Tests ===");
+
+  const r1 = await (await fetch(`${base}/runtime`)).json();
+  assert.equal(r1.ok, true, JSON.stringify(r1));
+  assert.equal(r1.value.msg, "hello-from-workerd:moonjs");
+  assert.equal(r1.value.dec, "https://workers.example/v1/test?k=1&ok=yes");
+  assert.match(r1.value.eur, /19,95/);
+  assert.equal(r1.value.ny, "07");
+  assert.equal(r1.value.noFetch, true);
+  assert.equal(r1.value.noCaches, true);
+  assert.equal(r1.value.noSetTimeout, true);
+  assert.deepEqual(r1.logs, ["in-workerd"]);
+  console.log("  PASS  1. workerd Runtime.make + default Intl + default URL/TextEncoder + zero ambient authority");
+
+  const r2 = await (await fetch(`${base}/resumable`)).json();
+  assert.equal(r2.status, "completed");
+  assert.equal(r2.value, "https://durable.example/job?status=shipped");
+  assert.ok(r2.snapBytes > 0 && r2.snapBytes < 2048, `Unexpected snapBytes: ${r2.snapBytes}`);
+  console.log(`  PASS  2. workerd Sandbox.start -> toBytes (${r2.snapBytes} B) -> fromBytes -> step`);
+
+  const r3 = await (await fetch(`${base}/containment`)).json();
+  assert.equal(r3.blocked, true, JSON.stringify(r3));
+  assert.match(r3.message, /step limit/i);
+  console.log("  PASS  3. workerd infinite-loop containment");
+  console.log("\nALL 3 CLOUDFLARE WORKERS (workerd) E2E TESTS PASSED!");
+} finally {
+  if (child) {
+    child.kill("SIGTERM");
+  }
+  rmSync(workDir, { recursive: true, force: true });
+}

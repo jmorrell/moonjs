@@ -1,0 +1,59 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "jmorrell/moonjs_wasm"
+
+// Values
+pub fn sandbox_add_module(Int32, String, String) -> Unit
+
+pub fn sandbox_cancel_all_pending(Int32, String) -> String
+
+pub fn sandbox_clear_logs(Int32) -> Unit
+
+pub fn sandbox_collect(Int32) -> Unit
+
+pub fn sandbox_create(Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32) -> Int32
+
+pub fn sandbox_define_host_fn(Int32, String, String, Int32) -> Unit
+
+pub fn sandbox_destroy(Int32) -> Unit
+
+pub fn sandbox_eval(Int32, String, String) -> String
+
+pub fn sandbox_eval_async_finish(Int32) -> String
+
+pub fn sandbox_eval_async_start(Int32, String, String) -> String
+
+pub fn sandbox_live_count() -> Int32
+
+pub fn sandbox_logs(Int32) -> String
+
+pub fn sandbox_reject_pending(Int32, Int32, String) -> String
+
+pub fn sandbox_reset_budget(Int32) -> Unit
+
+pub fn sandbox_resolve_pending(Int32, Int32, String) -> String
+
+pub fn sandbox_set_global_json(Int32, String, String) -> String
+
+pub fn sandbox_set_now_ms(Int32, Double) -> Unit
+
+pub fn sandbox_take_unhandled(Int32) -> String
+
+pub fn session_destroy(Int32) -> Unit
+
+pub fn session_from_bytes_b64(Int32, String, String) -> String
+
+pub fn session_live_count() -> Int32
+
+pub fn session_start(Int32, String, String) -> String
+
+pub fn session_step(Int32, String) -> String
+
+pub fn session_to_bytes_b64(Int32) -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

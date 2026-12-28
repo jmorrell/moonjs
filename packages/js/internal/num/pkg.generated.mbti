@@ -1,0 +1,181 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "jmorrell/moonjs/internal/num"
+
+import {
+  "moonbitlang/core/bigint",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn acos(Double) -> Double
+
+pub fn acosh(Double) -> Double
+
+pub fn asin(Double) -> Double
+
+pub fn asinh(Double) -> Double
+
+pub fn atan(Double) -> Double
+
+pub fn atan2(Double, Double) -> Double
+
+pub fn atanh(Double) -> Double
+
+pub fn big_add(@bigint.BigInt, @bigint.BigInt) -> @bigint.BigInt?
+
+pub fn big_as_int_n(UInt64, @bigint.BigInt) -> @bigint.BigInt?
+
+pub fn big_as_uint_n(UInt64, @bigint.BigInt) -> @bigint.BigInt?
+
+pub fn big_cmp_f64(@bigint.BigInt, Double) -> Int32?
+
+pub fn big_div(@bigint.BigInt, @bigint.BigInt) -> @bigint.BigInt?
+
+pub fn big_eq_f64(@bigint.BigInt, Double) -> Bool
+
+pub fn big_from_f64(Double) -> @bigint.BigInt?
+
+pub fn big_from_i64(Int64) -> @bigint.BigInt
+
+pub fn big_from_limbs(Bool, ArrayView[UInt64]) -> @bigint.BigInt
+
+pub fn big_from_literal(BytesView) -> @bigint.BigInt?
+
+pub fn big_from_text(BytesView) -> @bigint.BigInt?
+
+pub fn big_from_u64(UInt64) -> @bigint.BigInt
+
+pub let big_max_bits : UInt64
+
+pub fn big_mul(@bigint.BigInt, @bigint.BigInt) -> @bigint.BigInt?
+
+pub fn big_pow(@bigint.BigInt, @bigint.BigInt) -> @bigint.BigInt?
+
+pub fn big_rem(@bigint.BigInt, @bigint.BigInt) -> @bigint.BigInt?
+
+pub fn big_shl(@bigint.BigInt, @bigint.BigInt) -> @bigint.BigInt?
+
+pub fn big_shr(@bigint.BigInt, @bigint.BigInt) -> @bigint.BigInt?
+
+pub fn big_sub(@bigint.BigInt, @bigint.BigInt) -> @bigint.BigInt?
+
+pub fn big_to_f64(@bigint.BigInt) -> Double
+
+pub fn big_to_limbs(@bigint.BigInt) -> (Bool, Array[UInt64])
+
+pub fn big_to_text(@bigint.BigInt, UInt32) -> String
+
+pub fn cbrt(Double) -> Double
+
+pub fn cos(Double) -> Double
+
+pub fn cosh(Double) -> Double
+
+pub fn decimal_value(BytesView, Int32, Int32) -> Double
+
+pub fn exp(Double) -> Double
+
+pub fn expm1(Double) -> Double
+
+pub fn f16round(Double) -> Double
+
+pub fn fma(Double, Double, Double) -> Double
+
+pub fn fmod(Double, Double) -> Double
+
+pub fn from_f16_bits(UInt16) -> Double
+
+pub fn from_text(BytesView) -> Double
+
+pub fn fround(Double) -> Double
+
+pub fn hypot(ArrayView[Double]) -> Double
+
+pub let inf : Double
+
+pub fn is_space(UInt32) -> Bool
+
+pub fn log(Double) -> Double
+
+pub fn log10(Double) -> Double
+
+pub fn log1p(Double) -> Double
+
+pub fn log2(Double) -> Double
+
+pub let nan : Double
+
+pub let neg_inf : Double
+
+pub fn parse_float(BytesView) -> Double
+
+pub fn parse_int(BytesView, Int32) -> Double
+
+pub fn pow(Double, Double) -> Double
+
+pub fn push_text(StringBuilder, Double) -> Unit
+
+pub fn relative_index(Double, UInt64) -> UInt64
+
+pub fn round(Double) -> Double
+
+pub fn round_scaled(UInt64, Int64, Bool) -> Double
+
+pub fn scan_decimal(BytesView, Int32, Int32) -> Int32
+
+pub fn shortest(Double) -> Decimal
+
+pub fn sign(Double) -> Double
+
+pub fn sin(Double) -> Double
+
+pub fn sinh(Double) -> Double
+
+pub fn tan(Double) -> Double
+
+pub fn tanh(Double) -> Double
+
+pub fn to_exponential(Double, UInt64?) -> String
+
+pub fn to_f16_bits(Double) -> UInt16
+
+pub fn to_fixed(Double, UInt64) -> String
+
+pub fn to_int32(Double) -> Int32
+
+pub fn to_int64_mod(Double) -> UInt64
+
+pub fn to_integer(Double) -> Double
+
+pub fn to_length(Double) -> UInt64
+
+pub fn to_precision(Double, UInt64) -> String
+
+pub fn to_radix(Double, UInt32) -> String
+
+pub fn to_text(Double) -> String
+
+pub fn to_uint32(Double) -> UInt32
+
+pub fn to_uint8_clamp(Double) -> Byte
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Decimal {
+  digits : String
+  point : Int64
+}
+
+#derive(Eq, @debug.Debug)
+pub struct ExactSum {
+  // private fields
+}
+pub fn ExactSum::add(Self, Double) -> Unit
+pub fn ExactSum::new() -> Self
+pub fn ExactSum::value(Self) -> Double
+
+// Type aliases
+
+// Traits

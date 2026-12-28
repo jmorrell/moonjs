@@ -1,0 +1,18 @@
+import {
+  "moonbitlang/core/string",
+  "jmorrell/moonjs" @js,
+}
+
+supported_targets = "wasm-gc"
+
+pkgtype(kind: "foreign_library")
+
+options(
+  link: {
+    "wasm-gc": {
+      "export-memory-name": "memory",
+      "use-js-builtin-string": true,
+      "imported-string-constants": "wasm:js/string-constants",
+    },
+  },
+)

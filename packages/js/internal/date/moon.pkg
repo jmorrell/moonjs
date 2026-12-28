@@ -1,0 +1,3 @@
+import {
+  "jmorrell/moonjs/internal/num",
+}

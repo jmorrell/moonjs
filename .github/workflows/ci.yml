@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ["22", "24"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+
+      - name: Install MoonBit toolchain
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Install Binaryen (wasm-opt)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binaryen
+
+      - name: MoonBit check (--deny-warn) on wasm-gc & native
+        if: matrix.node-version == '22'
+        run: |
+          moon check packages/unorm packages/js packages/wasm --target wasm-gc --deny-warn
+          moon check packages/unorm packages/js test262_probe fuzz --target native --deny-warn
+
+      - name: MoonBit unit tests on wasm-gc & native
+        if: matrix.node-version == '22'
+        run: |
+          moon test packages/unorm packages/js --target wasm-gc
+          moon test packages/unorm packages/js --target native
+
+      - name: Build WasmGC (-Oz) & TypeScript SDK
+        run: |
+          npm ci
+          npm run build
+          npm run typecheck
+
+      - name: Run Node.js E2E test suite
+        run: npm test
+
+      - name: Verify npm package tarball
+        if: matrix.node-version == '22'
+        run: npm pack --dry-run

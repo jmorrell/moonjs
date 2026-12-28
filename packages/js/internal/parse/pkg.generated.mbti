@@ -1,0 +1,491 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "jmorrell/moonjs/internal/parse"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const F_AWAIT : UInt16 = 1024
+
+pub const F_COMPUTED : UInt16 = 1
+
+pub const F_DEC : UInt16 = 256
+
+pub const F_DEFER : UInt16 = 8192
+
+pub const F_EVAL : UInt16 = 512
+
+pub const F_GETTER : UInt16 = 4
+
+pub const F_METHOD : UInt16 = 2
+
+pub const F_OPTIONAL : UInt16 = 64
+
+pub const F_PARENED : UInt16 = 0x8000
+
+pub const F_PREFIX : UInt16 = 128
+
+pub const F_PROTO : UInt16 = 32
+
+pub const F_SETTER : UInt16 = 8
+
+pub const F_SHORTHAND : UInt16 = 16
+
+pub const F_SOURCE : UInt16 = 4096
+
+pub const F_STATIC : UInt16 = 2048
+
+pub const GONE : UInt32 = 0xFFFF_FFFE
+
+pub const MAX_DEPTH : UInt32 = 1200
+
+pub const NIL : UInt32 = 0xFFFF_FFFF
+
+pub const PADDING : Int32 = 64
+
+pub fn forget(Program, Undo) -> Unit
+
+pub fn is_absent(Program, UInt32) -> Bool
+
+pub fn names_bytes(Names) -> UInt64
+
+pub fn parse(ArrayView[Byte], Goal, Options) -> Program raise SyntaxError
+
+pub fn parse_bytes(BytesView, Goal, Options) -> Program raise SyntaxError
+
+pub fn parse_owned(Array[Byte], Goal, Options) -> Program raise SyntaxError
+
+pub fn parse_str(String, Goal, Options) -> Program raise SyntaxError
+
+pub fn reparse(Program, UInt32) -> Undo?
+
+pub fn shed(Program) -> UInt64
+
+pub fn str_to_wtf8(String) -> Array[Byte]
+
+pub fn wtf8_to_string(ArrayView[Byte]) -> String
+
+// Errors
+pub suberror SyntaxError {
+  SyntaxError(message~ : String, pos~ : UInt32)
+}
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum Binary {
+  Add
+  Sub
+  Mul
+  Div
+  Mod
+  Exp
+  Shl
+  Shr
+  UShr
+  BitAnd
+  BitOr
+  BitXor
+  Eq
+  Ne
+  StrictEq
+  StrictNe
+  Lt
+  Le
+  Gt
+  Ge
+  In
+  InstanceOf
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum BindKind {
+  Var
+  Let
+  Const
+  Class
+  Function
+  Param
+  CatchParam
+  Import
+  FunctionName
+  Arguments
+  This
+  PrivateName
+  NewTarget
+  Callee
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Binding {
+  name : UInt32
+  mut kind : BindKind
+  scope : UInt32
+  mut captured : Bool
+  mut tdz : Bool
+  mut assigned : Bool
+  mut slot : UInt32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Class {
+  mut name : UInt32
+  mut heritage : UInt32
+  ctor : UInt32
+  first_member : UInt32
+  member_count : UInt32
+  scope : UInt32
+  binding : UInt32
+  from : UInt32
+  to : UInt32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Counts {
+  refs : UInt32
+  scopes : UInt32
+  funcs : UInt32
+  classes : UInt32
+  members : UInt32
+  bindings : UInt32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum DeclKind {
+  Var
+  Let
+  Const
+  Using
+  AwaitUsing
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ExportEntry {
+  name : UInt32
+  mut binding : UInt32
+  mut module_idx : UInt32
+  mut import_name : UInt32
+  mut whole : Bool
+  pos : UInt32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Func {
+  mut name : UInt32
+  kind : FuncKind
+  mut is_async : Bool
+  mut is_generator : Bool
+  mut strict : Bool
+  mut is_expr : Bool
+  mut simple_params : Bool
+  mut expr_body : Bool
+  mut uses_this : Bool
+  mut uses_arguments : Bool
+  mut has_direct_eval : Bool
+  mut params : UInt32
+  mut arity : UInt32
+  mut body : UInt32
+  mut scope : UInt32
+  mut body_scope : UInt32
+  mut parent : UInt32
+  from : UInt32
+  mut to : UInt32
+}
+pub fn Func::copy(Self) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum FuncKind {
+  Normal
+  Arrow
+  Method
+  Getter
+  Setter
+  ClassConstructor
+  DerivedConstructor
+  FieldInit
+  StaticBlock
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Goal {
+  Script
+  Module
+  Eval
+  FunctionBody
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ImportEntry {
+  mut module_idx : UInt32
+  name : UInt32
+  binding : UInt32
+  whole : Bool
+  pos : UInt32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Member {
+  mut kind : MemberKind
+  is_static : Bool
+  mut computed : Bool
+  mut private : Bool
+  mut key : UInt32
+  mut func : UInt32
+  mut binding : UInt32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum MemberKind {
+  Method
+  Getter
+  Setter
+  Field
+  StaticBlock
+  Accessor
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct NameInfo {
+  word : UInt64
+  mut pending : UInt32
+  mut bind : UInt32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Names {
+  mut slots : Array[UInt64]
+  mut mask : UInt64
+  mut info : Array[NameInfo]
+  mut strs : Array[StrRange]
+}
+pub fn Names::empty() -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Node {
+  mut op : Op
+  mut flags : UInt16
+  mut a : UInt32
+  mut b : UInt32
+  mut c : UInt32
+  pos : UInt32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Op {
+  Num
+  Str
+  BigInt
+  Regex
+  Template
+  Tagged
+  Ident
+  This
+  Super
+  Null
+  True
+  False
+  NewTarget
+  ImportMeta
+  Array
+  Object
+  Prop
+  Function
+  Arrow
+  Class
+  Unary
+  Update
+  Binary
+  And
+  Or
+  Coalesce
+  Assign
+  AssignOp
+  AssignAnd
+  AssignOr
+  AssignCoalesce
+  Cond
+  Call
+  New
+  SuperCall
+  Member
+  Index
+  Private
+  PrivateIn
+  Chain
+  Seq
+  Spread
+  Yield
+  YieldStar
+  Await
+  ImportCall
+  Paren
+  PatArray
+  PatObject
+  PatProp
+  PatDefault
+  PatRest
+  ExprStmt
+  VarDecl
+  Declarator
+  FunctionDecl
+  ClassDecl
+  Return
+  If
+  For
+  ForHead
+  ForIn
+  ForOf
+  ForInHead
+  While
+  DoWhile
+  Block
+  Break
+  Continue
+  Throw
+  Try
+  Catch
+  Switch
+  Case
+  Labeled
+  With
+  Empty
+  Debugger
+  ExportDefault
+}
+
+pub(all) struct Options {
+  mut web_compat : Bool
+  mut dynamic_params_end : Int32
+  mut lazy_parse : Bool
+  mut strict : Bool
+  mut direct : Bool
+  mut new_target : Bool
+  mut super_property : Bool
+  mut super_call : Bool
+  mut no_arguments : Bool
+  mut private_names : Array[String]
+  mut max_nodes : Int32
+  mut regex_budget : UInt64
+  mut regex_work : UInt64
+}
+pub fn Options::default() -> Self
+pub fn Options::new(web_compat? : Bool, dynamic_params_end? : Int32, lazy_parse? : Bool, strict? : Bool, direct? : Bool, new_target? : Bool, super_property? : Bool, super_call? : Bool, no_arguments? : Bool, private_names? : Array[String], max_nodes? : Int32, regex_budget? : UInt64, regex_work? : UInt64) -> Self
+
+pub(all) struct Program {
+  mut nodes : Array[Node]
+  mut lists : Array[UInt32]
+  mut nums : Array[Double]
+  mut strs : Array[StrRange]
+  mut extra : Array[Byte]
+  mut funcs : Array[Func]
+  mut classes : Array[Class]
+  mut members : Array[Member]
+  mut scopes : Array[Scope]
+  mut bindings : Array[Binding]
+  mut refs : Array[Ref]
+  mut body : UInt32
+  strict : Bool
+  is_module : Bool
+  has_top_await : Bool
+  mut requests : Array[Request]
+  mut imports : Array[ImportEntry]
+  mut exports : Array[ExportEntry]
+  mut source : Array[Byte]
+  mut spans : Array[Span]
+  mut names : Names
+  mut copies : Array[(UInt32, UInt32)]
+  mut in_function : Bool
+  mut outer_kind : FuncKind
+}
+pub fn Program::is_whole(Self) -> Bool
+pub fn Program::list(Self, UInt32) -> ArrayView[UInt32]
+pub fn Program::str(Self, UInt32) -> ArrayView[Byte]
+pub fn Program::str_to_string(Self, UInt32) -> String
+pub fn Program::text(Self) -> ArrayView[Byte]
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Ref {
+  name : UInt32
+  mut binding : UInt32
+  mut scope : UInt32
+  mut dynamic : Bool
+  mut tdz : Bool
+  mut write : Bool
+  mut decl : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Request {
+  phase : UInt16
+  specifier : UInt32
+  mut attributes : UInt32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Scope {
+  kind : ScopeKind
+  mut heap : Bool
+  mut has_eval : Bool
+  mut by_name : Bool
+  mut parent : UInt32
+  mut func : UInt32
+  mut bindings : UInt32
+  mut hoisted : UInt32
+}
+pub fn Scope::copy(Self) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ScopeKind {
+  Script
+  Module
+  Function
+  FunctionBody
+  Block
+  Catch
+  Class
+  With
+  Eval
+  For
+  Switch
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Span {
+  mut open : UInt32
+  mut first : Counts
+  mut end : Counts
+  mut absent : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct StrRange {
+  from : UInt32
+  len : UInt32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Unary {
+  Neg
+  Plus
+  Not
+  BitNot
+  Typeof
+  Void
+  Delete
+}
+
+pub(all) struct Undo {
+  func : UInt32
+  params : UInt32
+  body : UInt32
+  mut nodes : Int32
+  mut lists : Int32
+  mut nums : Int32
+  scopes : Array[(UInt32, UInt32, UInt32)]
+  classes : Array[(UInt32, UInt32)]
+  members : Array[(UInt32, UInt32)]
+}
+
+// Type aliases
+
+// Traits

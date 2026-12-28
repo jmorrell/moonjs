@@ -1,0 +1,17 @@
+# MoonBit build artifacts & caches
+_build/
+.mooncakes/
+target/
+
+# Node / npm / TypeScript
+node_modules/
+dist/
+*.tgz
+
+# Test262 local checkout & reports
+.test262/
+test262_report.json
+
+# OS / editor
+.DS_Store
+*.swp

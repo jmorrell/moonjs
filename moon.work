@@ -1,0 +1,7 @@
+members = [
+  "packages/unorm",
+  "packages/js",
+  "packages/wasm",
+  "test262_probe",
+  "fuzz",
+]

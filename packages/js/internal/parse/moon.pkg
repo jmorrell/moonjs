@@ -1,0 +1,6 @@
+import {
+  "jmorrell/moonjs/internal/regexp" @regexp,
+  "jmorrell/moonjs_unorm" @unorm,
+  "moonbitlang/core/string" @string,
+  "moonbitlang/core/hashset" @hashset,
+}

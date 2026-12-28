@@ -1,0 +1,8 @@
+import {
+  "moonbitlang/core/bigint",
+  "jmorrell/moonjs_unorm" @unorm,
+  "jmorrell/moonjs/internal/num" @num,
+  "jmorrell/moonjs/internal/date" @date,
+  "jmorrell/moonjs/internal/regexp" @regexp,
+  "jmorrell/moonjs/internal/parse" @parse,
+}

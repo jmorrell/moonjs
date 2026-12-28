@@ -1,0 +1,53 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "jmorrell/moonjs_unorm"
+
+// Values
+pub fn case_fold(String) -> String
+
+pub fn case_fold_turkic(String) -> String
+
+pub fn case_language(String) -> Byte
+
+pub fn combining_class(UInt32) -> Byte
+
+pub fn id_continue(UInt32) -> Bool
+
+pub fn id_start(UInt32) -> Bool
+
+pub fn is_cased(UInt32) -> Bool
+
+pub fn is_letter_or_number(UInt32) -> Bool
+
+pub fn lower(String) -> String
+
+pub fn lower_in(String, Byte) -> String
+
+pub fn lower_locale(String, String) -> String
+
+pub fn nfc(String) -> String
+
+pub fn nfd(String) -> String
+
+pub fn nfkc(String) -> String
+
+pub fn nfkd(String) -> String
+
+pub fn simple_fold(UInt32) -> UInt32
+
+pub fn title(String, String) -> String
+
+pub fn title_in(String, Byte) -> String
+
+pub fn upper(String) -> String
+
+pub fn upper_in(String, Byte) -> String
+
+pub fn upper_locale(String, String) -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

@@ -1,0 +1,86 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "jmorrell/moonjs/internal/date"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn civil_from_days(Int64) -> (Int32, Byte, Byte)
+
+pub fn clip(Double) -> Double
+
+pub fn date_string(Double, Zone) -> String
+
+pub fn days_from_civil(Int32, Byte, Byte) -> Int64
+
+pub fn days_in_month(Int32, Byte) -> Byte
+
+pub fn full_year(Double) -> Double
+
+pub fn is_leap(Int32) -> Bool
+
+pub fn iso_string(Double) -> String?
+
+pub let limit : Double
+
+pub fn local_time(Double, Zone) -> Double
+
+pub fn long_name(String, Bool) -> String
+
+pub fn make_date(Double, Double) -> Double
+
+pub fn make_day(Double, Double, Double) -> Double
+
+pub fn make_time(Double, Double, Double, Double) -> Double
+
+pub fn month_short(Byte) -> String
+
+pub fn parse(BytesView) -> Double
+
+pub fn parse_in(BytesView, Zone) -> Double
+
+pub fn parse_str(String) -> Double
+
+pub fn parse_str_in(String, Zone) -> Double
+
+pub fn parts(Int64) -> Parts
+
+pub fn time_string(Double, Zone) -> String
+
+pub fn to_string(Double, Zone) -> String
+
+pub fn utc(Double, Zone) -> Double
+
+pub fn utc_string(Double) -> String
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Parts {
+  mut year : Int32
+  mut month : Byte
+  mut day : Byte
+  mut weekday : Byte
+  mut hour : Byte
+  mut minute : Byte
+  mut second : Byte
+  mut ms : UInt16
+}
+
+#derive(Eq, @debug.Debug)
+pub struct Zone {
+  name : String
+  // private fields
+}
+pub fn Zone::fixed(String, Int64) -> Self
+pub fn Zone::label(Self, Int64) -> String
+pub fn Zone::offset_at(Self, Int64) -> Int32
+pub fn Zone::parse(String, BytesView) -> Self?
+pub fn Zone::utc() -> Self
+pub impl Default for Zone
+
+// Type aliases
+
+// Traits

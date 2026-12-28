@@ -1,0 +1,295 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "jmorrell/moonjs"
+
+import {
+  "jmorrell/moonjs/internal/parse",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const NIL : UInt32 = 0xFFFF_FFFF
+
+pub const TAG_BIGINT : UInt64 = 0xFFFE
+
+pub const TAG_CELL : UInt64 = 0xFFFF
+
+pub const TAG_INT : UInt64 = 0xFFF9
+
+pub const TAG_OBJECT : UInt64 = 0xFFFB
+
+pub const TAG_SPECIAL : UInt64 = 0xFFFA
+
+pub const TAG_STRING : UInt64 = 0xFFFC
+
+pub const TAG_SYMBOL : UInt64 = 0xFFFD
+
+pub fn compile_script(String, name? : String) -> CompiledScript raise JsError
+
+pub fn is_identifier_start(UInt32) -> Bool
+
+pub fn run_test262_case(String, String, String, String, String, Bool, ArrayView[(String, String)], ArrayView[(String, String)], binary_fixtures? : ArrayView[(String, Bytes)], max_steps? : UInt64, heap_limit? : Int32, clock? : (() -> Double)?) -> String
+
+pub let val_empty : Value
+
+pub let val_false : Value
+
+pub let val_nan : Value
+
+pub let val_null : Value
+
+pub let val_true : Value
+
+pub let val_undefined : Value
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub suberror JsError {
+  JsError(message~ : String, terminated~ : Bool)
+}
+
+pub suberror Throw {
+  Throw(Value)
+}
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Args {
+  base : UInt32
+  argc : UInt32
+}
+
+pub struct CompiledScript {
+  // private fields
+}
+pub fn CompiledScript::from_bytes(Bytes) -> Self raise JsError
+pub fn CompiledScript::to_bytes(Self) -> Bytes
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DeterminismConfig {
+  now_ms : Double
+  seed : UInt64
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct HostCallResolution {
+  promise_id : Int32
+  ok : Bool
+  value_json : String
+  error : String
+}
+pub fn HostCallResolution::err(Int32, String) -> Self
+pub fn HostCallResolution::ok(Int32, String) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum HostResult {
+  Ok(JsValue)
+  Err(String)
+  Pending(Int32)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum IntlResult {
+  Ok(String)
+  Undefined
+  Err(String)
+  Unsupported
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum JsValue {
+  Undefined
+  Null
+  Bool(Bool)
+  Number(Double)
+  String(String)
+  BigInt(String)
+  Symbol(String)
+  Array(Array[JsValue])
+  Object(Map[String, JsValue])
+  Bytes(Bytes)
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Key {
+  bits : UInt64
+}
+pub fn Key::index(UInt32) -> Self
+pub fn Key::is_index(Self) -> Bool
+pub fn Key::is_string(Self) -> Bool
+pub fn Key::is_symbol(Self) -> Bool
+pub fn Key::ix(Self) -> UInt32
+
+pub(all) struct NoopHostBridge {
+}
+pub fn NoopHostBridge::new() -> Self
+pub impl JsHostBridge for NoopHostBridge
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PendingHostCall {
+  promise_id : Int32
+  ns : String
+  name : String
+  args_json : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Root {
+  ix : UInt32
+  heap : UInt32
+  gen : UInt32
+}
+
+pub struct Runtime {
+  // private fields
+}
+pub fn Runtime::add_module_bytes(Self, String, Bytes) -> Unit
+pub fn Runtime::add_module_object(Self, String, Value) -> Unit
+pub fn Runtime::add_module_program(Self, String, @parse.Program) -> Unit
+pub fn Runtime::add_module_source(Self, String, String) -> Unit
+pub fn Runtime::call_rooted_js(Self, Root, ArrayView[JsValue]) -> JsValue raise JsError
+pub fn Runtime::call_rooted_with_compiled(Self, Root, CompiledScript) -> Unit raise JsError
+pub fn Runtime::cancel_all_host_pending(Self, String) -> Int32
+pub fn Runtime::cancel_dynamic_imports(Self, String) -> Int32
+pub fn Runtime::cancel_host_pending(Self, Int32, String) -> Bool
+pub fn Runtime::clear_async_result(Self) -> Unit
+pub fn Runtime::clear_logs(Self) -> Unit
+pub fn Runtime::collect(Self) -> Unit
+pub fn Runtime::create_realm(Self) -> Value raise Throw
+pub fn Runtime::define_host_function(Self, String, host_name? : String, arity? : Int32) -> Unit
+pub fn Runtime::detach_array_buffer(Self, Value) -> Unit raise Throw
+pub fn Runtime::dispose(Self) -> Unit
+pub fn Runtime::drain_jobs(Self) -> Unit raise JsError
+pub fn Runtime::drain_unhandled_error(Self) -> String?
+pub fn Runtime::eval(Self, String, name? : String) -> JsValue raise JsError
+pub fn Runtime::eval_async_finish(Self) -> JsValue raise JsError
+pub fn Runtime::eval_async_start(Self, String, name? : String) -> JsValue? raise JsError
+pub fn Runtime::eval_compiled_roots(Self, CompiledScript, Int32) -> Array[Root] raise JsError
+pub fn Runtime::eval_script(Self, String, String) -> Value raise Throw
+pub fn Runtime::eval_to_string(Self, String, name? : String) -> String raise JsError
+pub fn Runtime::finalize_abrupt_turn(Self, String) -> Unit
+pub fn Runtime::format_uncaught(Self, Value) -> String
+pub fn Runtime::from_js_value(Self, JsValue) -> Value raise Throw
+pub fn Runtime::global(Self) -> Value
+pub fn Runtime::has_module_source(Self, String) -> Bool
+pub fn Runtime::heap_bytes(Self) -> UInt64
+pub fn Runtime::is_terminated(Self) -> Bool
+pub fn Runtime::key(Self, String) -> Key
+pub fn Runtime::limits(Self) -> SandboxLimits
+pub fn Runtime::log_count(Self) -> Int32
+pub fn Runtime::logs(Self) -> Array[String]
+pub fn Runtime::logs_since(Self, Int32) -> Array[String]
+pub fn Runtime::max_value_depth(Self) -> Int32
+pub fn Runtime::new(limits? : SandboxLimits, bridge? : &JsHostBridge, web_globals? : Bool) -> Self
+pub fn Runtime::now_ms(Self) -> Double
+pub fn Runtime::owns(Self, Root) -> Bool
+pub fn Runtime::parse_module_requests(Self, String) -> Array[(String, Bool)]
+pub fn Runtime::pending_host_count(Self) -> Int32
+pub fn Runtime::pending_host_tokens(Self) -> Array[Int32]
+pub fn Runtime::random_state(Self) -> UInt64
+pub fn Runtime::reject_dynamic_import(Self, Int32, String) -> Bool
+pub fn Runtime::reject_host_pending(Self, Int32, String) -> Bool
+pub fn Runtime::reset_budget(Self) -> Unit
+pub fn Runtime::resolve_dynamic_import(Self, Int32) -> Bool raise JsError
+pub fn Runtime::resolve_host_pending(Self, Int32, JsValue) -> Bool raise JsError
+pub fn Runtime::root(Self, Value) -> Root
+pub fn Runtime::rooted(Self, Root) -> Value
+pub fn Runtime::run_compiled(Self, CompiledScript) -> JsValue raise JsError
+pub fn Runtime::run_jobs(Self) -> Unit raise Throw
+pub fn Runtime::run_module(Self, String, String, inline? : Bool) -> Value raise Throw
+pub fn Runtime::set_clock(Self, (() -> Double)?) -> Unit
+pub fn Runtime::set_date_zone(Self, String, BytesView) -> Bool
+pub fn Runtime::set_dynamic_import_loader(Self, ((Int32, String, Bool) -> Bool)?) -> Unit
+pub fn Runtime::set_gc_stress(Self, Bool) -> Unit
+pub fn Runtime::set_global_js_value(Self, String, JsValue) -> Unit raise JsError
+pub fn Runtime::set_limits(Self, SandboxLimits) -> Unit
+pub fn Runtime::set_module_resolver(Self, ((String, String) -> String?)?) -> Unit
+pub fn Runtime::set_now_ms(Self, Double) -> Unit
+pub fn Runtime::set_random_seed(Self, UInt64) -> Unit
+pub fn Runtime::steps_used(Self) -> UInt64
+pub fn Runtime::str(Self, String) -> Value
+pub fn Runtime::take_logs(Self) -> Array[String]
+pub fn Runtime::take_unhandled_error(Self) -> String?
+pub fn Runtime::take_unhandled_rejections(Self) -> Array[String]
+pub fn Runtime::to_js_value(Self, Value) -> JsValue raise Throw
+pub fn Runtime::to_mbt_string(Self, Value, replace_lone? : Bool) -> String
+pub fn Runtime::unroot(Self, Root) -> Unit
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SandboxLimits {
+  max_steps : UInt64
+  heap_limit : Int32
+  max_string_len : Int32
+  max_array_len : Int32
+  max_pending_promises : Int32
+  max_value_depth : Int32
+}
+pub fn SandboxLimits::default() -> Self
+
+#alias(CodeModeSandbox)
+pub struct SandboxSession {
+  // private fields
+}
+pub fn SandboxSession::current_result(Self) -> SandboxStepResult
+pub fn SandboxSession::dispose(Self) -> Unit
+pub fn SandboxSession::from_bytes(Bytes, limits? : SandboxLimits, expected_namespaces? : Map[String, Array[(String, Int32)]]?, bridge? : &JsHostBridge, expected_web_globals? : Bool?) -> Self raise JsError
+pub fn SandboxSession::heap_bytes(Self) -> UInt64
+pub fn SandboxSession::is_completed(Self) -> Bool
+pub fn SandboxSession::is_failed(Self) -> Bool
+pub fn SandboxSession::is_suspended(Self) -> Bool
+pub fn SandboxSession::logs(Self) -> Array[String]
+pub fn SandboxSession::new(namespaces? : Map[String, Array[(String, Int32)]], limits? : SandboxLimits, determinism? : DeterminismConfig?, bridge? : &JsHostBridge, web_globals? : Bool) -> Self
+pub fn SandboxSession::pending_calls(Self) -> Array[PendingHostCall]
+pub fn SandboxSession::start(Self, String, name? : String) -> SandboxStepResult
+pub fn SandboxSession::step(Self, ArrayView[HostCallResolution]) -> SandboxStepResult
+pub fn SandboxSession::steps_used(Self) -> UInt64
+pub fn SandboxSession::to_bytes(Self) -> Bytes raise JsError
+pub fn SandboxSession::unhandled_rejections(Self) -> Array[String]
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SandboxStepResult {
+  Completed(String, Array[String], Array[String])
+  Suspended(Array[PendingHostCall], Array[String], Array[String])
+  Failed(String, Array[String], Array[String])
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Value {
+  bits : UInt64
+}
+pub fn Value::as_int(Self) -> Int32
+pub fn Value::as_num(Self) -> Double
+pub fn Value::bigint(UInt32) -> Self
+pub fn Value::bool(Bool) -> Self
+pub fn Value::cell(UInt32) -> Self
+pub fn Value::double(Double) -> Self
+pub fn Value::int(Int32) -> Self
+pub fn Value::is_bigint(Self) -> Bool
+pub fn Value::is_bool(Self) -> Bool
+pub fn Value::is_cell(Self) -> Bool
+pub fn Value::is_double(Self) -> Bool
+pub fn Value::is_empty(Self) -> Bool
+pub fn Value::is_int(Self) -> Bool
+pub fn Value::is_null(Self) -> Bool
+pub fn Value::is_nullish(Self) -> Bool
+pub fn Value::is_number(Self) -> Bool
+pub fn Value::is_object(Self) -> Bool
+pub fn Value::is_string(Self) -> Bool
+pub fn Value::is_symbol(Self) -> Bool
+pub fn Value::is_undefined(Self) -> Bool
+pub fn Value::ix(Self) -> UInt32
+pub fn Value::num(Double) -> Self
+pub fn Value::object(UInt32) -> Self
+pub fn Value::raw(UInt64) -> Self
+pub fn Value::string(UInt32) -> Self
+pub fn Value::symbol(UInt32) -> Self
+pub fn Value::tag(Self) -> UInt64
+pub fn Value::uint(UInt64) -> Self
+
+// Type aliases
+
+// Traits
+pub(open) trait JsHostBridge {
+  fn call_host(Self, String, ArrayView[JsValue]) -> HostResult
+  fn check_cancelled(Self) -> Bool
+  fn intl_call(Self, String, String, String, String) -> IntlResult
+}

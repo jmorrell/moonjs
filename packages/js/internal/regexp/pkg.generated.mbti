@@ -1,0 +1,102 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "jmorrell/moonjs/internal/regexp"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const END : UInt32 = 0x110000
+
+pub const STEPS : UInt64 = 100_000_000
+
+pub fn check(ArrayView[UInt16], String) -> Unit raise RegExpError
+
+pub fn check_accounted(ArrayView[UInt16], String, UInt64, Int32, FixedArray[UInt64]) -> Unit raise RegExpError
+
+pub fn compile(ArrayView[UInt16], String) -> Regex raise RegExpError
+
+pub fn compile_accounted(ArrayView[UInt16], String, UInt64, Int32, FixedArray[UInt64]) -> Regex raise RegExpError
+
+pub fn compile_with_budget(ArrayView[UInt16], String, UInt64, Int32) -> (Regex, UInt64) raise RegExpError
+
+pub fn parse_flags(String) -> Flags raise RegExpError
+
+pub fn[T : TextInput] search(Regex, T, UInt64, Bool, Array[Int64], Scratch, UInt64) -> Outcome
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub suberror RegExpError {
+  RegExpError(message~ : String, pos~ : UInt32)
+}
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Flags {
+  indices : Bool
+  global : Bool
+  ignore_case : Bool
+  multiline : Bool
+  dot_all : Bool
+  unicode : Bool
+  unicode_sets : Bool
+  sticky : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct GroupName {
+  name : String
+  group : UInt32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Outcome {
+  Match
+  NoMatch
+  Budget
+}
+
+pub struct Regex {
+  flags : Flags
+  group_count : UInt32
+  group_names : Array[GroupName]
+  // private fields
+}
+pub fn[T : TextInput] Regex::exec(Self, T, UInt64, Array[Int64], Scratch, UInt64) -> Outcome
+pub fn Regex::weight(Self) -> UInt64
+
+pub struct Scratch {
+  // private fields
+}
+pub fn Scratch::new() -> Self
+pub fn Scratch::set_limits(Self, Int32, UInt64) -> Unit
+pub fn Scratch::shrink(Self) -> Unit
+pub fn Scratch::steps_used(Self, UInt64) -> UInt64
+
+// Type aliases
+
+// Traits
+pub trait CodeUnit {
+  fn unit_at(ArrayView[Self], Int32) -> UInt32
+  fn unit_pairs(ArrayView[Self]) -> Bool
+  fn unit_run(ArrayView[Self], Regex, UInt32, Int32, Int32) -> Int32
+  fn unit_find(ArrayView[Self], Int32, Int32, UInt32) -> Int32
+  fn unit_find_text(ArrayView[Self], Int32, Int32, ArrayView[UInt16]) -> Int32
+}
+pub impl CodeUnit for Byte
+pub impl CodeUnit for UInt16
+
+pub trait TextInput {
+  fn len(Self) -> Int32
+  fn at(Self, Int32) -> UInt32
+  fn pairs(Self) -> Bool
+  fn run(Self, Regex, UInt32, Int32, Int32) -> Int32
+  fn find(Self, Int32, Int32, UInt32) -> Int32
+  fn find_text(Self, Int32, Int32, ArrayView[UInt16]) -> Int32
+}
+pub impl TextInput for String
+pub impl TextInput for Bytes
+pub impl[T : CodeUnit] TextInput for Array[T]
+pub impl[T : CodeUnit] TextInput for ArrayView[T]
+pub impl TextInput for BytesView
+pub impl TextInput for StringView
