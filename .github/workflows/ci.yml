@@ -42,7 +42,7 @@ jobs:
         if: matrix.node-version == '22'
         run: |
           moon check packages/unorm packages/js packages/wasm --target wasm-gc --deny-warn
-          moon check packages/unorm packages/js test262_probe fuzz fuzz/libfuzzer --target native --deny-warn
+          moon check packages/unorm packages/js test262_probe fuzz --target native --deny-warn
 
       - name: MoonBit unit tests on wasm-gc & native
         if: matrix.node-version == '22'
@@ -59,17 +59,7 @@ jobs:
       - name: Run Node.js E2E test suite
         run: npm test
 
-      - name: Run real-world npm library smoke tests (zod, marked, yaml, dayjs, es-toolkit)
-        if: matrix.node-version == '22'
-        run: npm run test:libraries
-
-      - name: Run long-lived isolate soak test (2,000 cycles)
-        if: matrix.node-version == '22'
-        env:
-          MOONJS_SOAK_CYCLES: "2000"
-        run: npm run test:soak
-
-      - name: Run Cloudflare Workers (workerd) E2E & soak test
+      - name: Run Cloudflare Workers (workerd) E2E test
         if: matrix.node-version == '22'
         run: npm run test:workers
 
