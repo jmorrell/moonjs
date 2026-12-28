@@ -4,4 +4,5 @@ members = [
   "packages/wasm",
   "test262_probe",
   "fuzz",
+  "fuzz/libfuzzer",
 ]

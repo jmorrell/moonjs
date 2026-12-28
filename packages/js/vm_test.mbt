@@ -2724,9 +2724,19 @@ test "fuzz-regression: MSBC val_empty conversion recursion & malformed bytecode 
   let blob_resume_forged = fuzz_hex_to_bytes(
     "4d534243010001010161000000000180000c0000000497029b02fe887a50032b00",
   )
+  // 4. libFuzzer + ASan/UBSan MSBC crashers: mutated generator bytecode overwriting
+  //    register r3 (callee slot) before suspension previously panicked in
+  //    Runtime::resume_frame (`self.hidden(f, 0U)` on non-function value).
+  let blob_gen_r3_clobber_1 = fuzz_hex_to_bytes(
+    "4d53424301040873656564342e6a730101016701000300000002800008000000094a0a01003200000128000233000001240900004b0c00007301020026090a2b00a00600004008000024600004052b004f0a3096099b00026100140b1c14081b00042c13002b069b14049b02062415020a361817961796144e13180a64001a001b1a066219140e19071a14002b1337000a099602960b9b000e6100140b1c14081b00042c13002b00500a96092b00",
+  )
+  let blob_gen_r3_clobber_2 = fuzz_hex_to_bytes(
+    "4d53424301040873656564342e6a730101016701000300000002800008000000094a0a01003200000128000233000001240900004b0c00007301020026090a2b00a00600004008000024600004052b004f0a3096099b0002610014281c14081b00042c13002b069b14049b02062415020a361817961596144e13180a64001a001b1a066219140e19071a14002b1337000a099602960b9b00086100140b1c14081b00042c13002b00500a96092b00",
+  )
   let blobs : Array[Bytes] = [
     blob_11814, blob_2170, blob_empty_ops, blob_reject_async, blob_read_at_int,
-    blob_enum_next_int, blob_resume_forged,
+    blob_enum_next_int, blob_resume_forged, blob_gen_r3_clobber_1,
+    blob_gen_r3_clobber_2,
   ]
   let limits : @moonjs.SandboxLimits = {
     max_steps: 25_000UL,

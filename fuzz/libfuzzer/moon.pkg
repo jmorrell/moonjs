@@ -1,0 +1,8 @@
+import {
+  "moonbitlang/core/encoding/utf8" @utf8,
+  "jmorrell/moonjs" @js,
+}
+
+supported_targets = "native"
+
+pkgtype(kind: "foreign_library")

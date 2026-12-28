@@ -201,15 +201,49 @@ fn Runtime::dynamic_function(
 }
 
 ///|
+fn Runtime::has_valid_frame_callee(
+  self : Runtime,
+  base : UInt32,
+  func : UInt32,
+) -> Bool {
+  let f = self.stack[u32i(base + 3U)]
+  self.class_of(f) == CLASS_FUNCTION && self.hidden(f, 0U).ix() == func
+}
+
+///|
+fn is_valid_resume_regs(in_reg : UInt32, mode_reg : UInt32, regs : UInt32) -> Bool {
+  (in_reg == 0U || (in_reg >= 5U && in_reg < regs)) &&
+  mode_reg >= 5U &&
+  mode_reg < regs &&
+  in_reg != mode_reg
+}
+
+///|
+fn generator_kind_matches(g_async : Value, info : Func) -> Bool {
+  if g_async.is_undefined() {
+    info.async_fn && !info.generator
+  } else if g_async == val_true {
+    info.async_fn && info.generator
+  } else if g_async == val_false {
+    !info.async_fn && info.generator
+  } else {
+    false
+  }
+}
+
+///|
 fn Runtime::start_generator(
   self : Runtime,
   frame : Frame,
   pc : UInt32,
   regs : UInt32,
 ) -> Value raise Throw {
-  let f = self.stack[u32i(frame.base + 3U)]
   let info = self.funcs[u32i(frame.func)]
-  let is_async = self.units[u32i(info.unit)].tree.funcs[u32i(info.index)].is_async
+  if !info.generator || !self.has_valid_frame_callee(frame.base, frame.func) {
+    raise self.type_error("Invalid generator frame")
+  }
+  let f = self.stack[u32i(frame.base + 3U)]
+  let is_async = info.async_fn
   let p = self.get(f, sym_prototype)
   let proto = if p.is_object() {
     p
@@ -232,10 +266,13 @@ fn Runtime::save_frame(
   a : UInt32,
   b : UInt32,
   c : UInt32,
-) -> Unit {
+) -> Unit raise Throw {
   // At a pause c bounds the live prefix. A wide call in an unrelated branch
   // must not enlarge every suspended instance.
   let count = i2u32(self.handlers.length()) - frame.handler
+  if count > 65535U {
+    raise self.range_error("Maximum exception handler depth exceeded")
+  }
   let n = c + 3U * count
   let mut data = self.hidden(g, G_DATA)
   if !data.is_cell() || self.list_cap(data.ix()) < n {
@@ -296,10 +333,58 @@ fn Runtime::resume_frame(
   let handler = self.handlers.length()
   let base = self.top
   let prev_realm = self.realm
-  let list = self.hidden(g, G_DATA).ix()
+  let data = self.hidden(g, G_DATA)
+  if !data.is_cell() || self.kind_of(data.ix()) != KIND_LIST {
+    raise self.type_error("Invalid generator frame")
+  }
+  let list = data.ix()
+  let saved = self.hidden(g, G_COUNT).bits
+  let live = (saved >> 16).to_uint()
+  let count = (saved & 65535UL).to_uint()
+  let cap = self.list_cap(list)
+  if live < 5U ||
+    live.to_uint64() + 3UL * count.to_uint64() > cap.to_uint64() {
+    raise self.type_error("Invalid generator frame")
+  }
   let f = self.list_get(list, 3U)
+  if self.class_of(f) != CLASS_FUNCTION {
+    raise self.type_error("Invalid generator frame")
+  }
   let func = self.hidden(f, 0U).ix()
-  let regs = self.funcs[u32i(func)].regs
+  if func >= i2u32(self.funcs.length()) {
+    raise self.type_error("Invalid generator frame")
+  }
+  let info = self.funcs[u32i(func)]
+  if !generator_kind_matches(self.hidden(g, G_ASYNC), info) {
+    raise self.type_error("Invalid generator frame")
+  }
+  let regs = info.regs
+  let code_len = i2u32(self.code.length())
+  let pc = self.hidden(g, G_PC).ix()
+  let is_resume = self.hidden(g, G_STATE).ix() != G_START
+  let in_reg = self.hidden(g, G_INPUT).ix()
+  let mode_reg = self.hidden(g, G_MODE).ix()
+  if live > regs ||
+    pc < info.start ||
+    pc >= code_len ||
+    (is_resume && !is_valid_resume_regs(in_reg, mode_reg, regs)) {
+    raise self.type_error("Invalid generator frame")
+  }
+  for i = 0U; i < count; i = i + 1U {
+    let at = live + i * 3U
+    let h_pc = self.list_get(list, at).ix()
+    let h_rel = self.list_get(list, at + 1U).bits
+    let h_dst = h_rel >> 1
+    let h_need = if (h_rel & 1UL) != 0UL { 5UL } else { 1UL }
+    if h_pc < info.start ||
+      h_pc >= code_len ||
+      h_dst + h_need > regs.to_uint64() {
+      raise self.type_error("Invalid generator frame")
+    }
+  }
+  if handler + u32i(count) > 65536 {
+    raise self.range_error("Maximum exception handler depth exceeded")
+  }
   if depth >= 16384 ||
     self.depth >= self.max_depth ||
     base.to_uint64() + regs.to_uint64() > self.max_stack.to_uint64() {
@@ -308,9 +393,6 @@ fn Runtime::resume_frame(
   self.depth = self.depth + 1U
   self.top = base + regs
   self.reserve_stack(self.top)
-  let saved = self.hidden(g, G_COUNT).bits
-  let live = (saved >> 16).to_uint()
-  let count = (saved & 65535UL).to_uint()
   for i = 0U; i < live; i = i + 1U {
     self.stack[u32i(base + i)] = self.list_get(list, i)
   }
@@ -328,15 +410,15 @@ fn Runtime::resume_frame(
       cleanup: (reg & 1UL) != 0UL,
     })
   }
-  if self.hidden(g, G_STATE).ix() != G_START {
-    self.stack[u32i(base + self.hidden(g, G_INPUT).ix())] = input
-    self.stack[u32i(base + self.hidden(g, G_MODE).ix())] = mode
+  if is_resume {
+    self.stack[u32i(base + in_reg)] = input
+    self.stack[u32i(base + mode_reg)] = mode
   }
-  let fn_realm = self.units[u32i(self.funcs[u32i(func)].unit)].realm
+  let fn_realm = self.units[u32i(info.unit)].realm
   self.realm = fn_realm
   self.frames.push({
     window: NIL,
-    pc: self.hidden(g, G_PC).ix(),
+    pc,
     base,
     func,
     dst: 0U,
@@ -347,7 +429,7 @@ fn Runtime::resume_frame(
     realm: fn_realm,
     new_target: g,
     caller_realm: 0U,
-    first_site: self.funcs[u32i(func)].first_site,
+    first_site: info.first_site,
   })
   self.set_hidden(g, G_STATE, Value::raw(G_RUNNING.to_uint64()))
   let res : Result[Value, Throw] = try {

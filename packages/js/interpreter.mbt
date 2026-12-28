@@ -686,8 +686,12 @@ fn Runtime::dispatch(self : Runtime, entry : Int) -> Value raise Throw {
         self.stack[u32i(dst)] = v
       }
       OP_AWAIT_VALUE => {
+        let info = self.funcs[u32i(frame.func)]
         if (frame.flags & FRAME_RESUMED) == 0U ||
+          !info.async_fn ||
           self.class_of(frame.new_target) != CLASS_GENERATOR ||
+          !self.has_valid_frame_callee(base, frame.func) ||
+          !is_valid_resume_regs(a, b, info.regs) ||
           (
             self.hidden(frame.new_target, G_ASYNC).is_undefined() &&
             self.class_of(self.hidden(frame.new_target, G_PROMISE)) !=
@@ -736,8 +740,12 @@ fn Runtime::dispatch(self : Runtime, entry : Int) -> Value raise Throw {
         self.stack[u32i(dst)] = p
       }
       OP_PAUSE | OP_PAUSE_DELEGATE => {
+        let info = self.funcs[u32i(frame.func)]
         if (frame.flags & FRAME_RESUMED) == 0U ||
-          self.class_of(frame.new_target) != CLASS_GENERATOR {
+          !info.generator ||
+          self.class_of(frame.new_target) != CLASS_GENERATOR ||
+          !self.has_valid_frame_callee(base, frame.func) ||
+          !is_valid_resume_regs(a, b, info.regs) {
           raise self.syntax_error("Invalid suspension")
         }
         let steps = debt_ops + (pc - block_pc)

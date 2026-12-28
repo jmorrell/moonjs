@@ -5,11 +5,12 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { cpSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import * as esbuild from "esbuild";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, "..");
@@ -114,18 +115,148 @@ export default {
         sb.destroy();
       }
     }
+    if (url.pathname === "/soak") {
+      const cycles = Number(url.searchParams.get("cycles") || "300");
+      const engine = await createEngine();
+      const rt = Runtime.make({
+        engine,
+        maxSteps: 100_000,
+        maxMemoryBytes: 4 * 1024 * 1024,
+        globals: {
+          edge: { mul: async (a, b) => Number(a) * Number(b) },
+        },
+      });
+      let maxLive = 0;
+      let maxSessionLive = 0;
+      for (let i = 1; i <= cycles; i++) {
+        const mode = i % 4;
+        if (mode === 1) {
+          const sb = engine.createSandbox({ limits: { maxSteps: 50_000, heapLimit: 4 * 1024 * 1024 } });
+          try {
+            const r = sb.eval(\`new URL("https://w.example/?i=" + \${i}).searchParams.get("i")\`);
+            if (r.value !== String(i)) throw new Error("sync mismatch");
+          } finally {
+            sb.destroy();
+          }
+        } else if (mode === 2) {
+          const res = await rt.execute(\`const p = await edge.mul(\${i}, 3); return p;\`);
+          if (!res.ok || res.value !== i * 3) throw new Error("runtime mismatch: " + res.error);
+        } else if (mode === 3) {
+          const s1 = await Sandbox.start(\`const v = await tools.echo(\${i}); return v + 1;\`, {
+            engine,
+            maxSteps: 50_000,
+            maxMemoryBytes: 4 * 1024 * 1024,
+            namespaces: { tools: [["echo", 1]] },
+          });
+          let snap, pid;
+          try {
+            pid = s1.pendingCalls[0].promiseId;
+            snap = s1.toBytes();
+          } finally {
+            s1.destroy();
+          }
+          const s2 = await Sandbox.fromBytes(snap, { engine, maxSteps: 50_000, maxMemoryBytes: 4 * 1024 * 1024 });
+          try {
+            s2.step([{ promiseId: pid, ok: true, value: i }]);
+            if (s2.status !== "completed" || s2.value !== i + 1) throw new Error("resume mismatch");
+          } finally {
+            s2.destroy();
+          }
+        } else {
+          const sb = engine.createSandbox({ limits: { maxSteps: 2_000, heapLimit: 1024 * 1024 } });
+          try {
+            sb.eval("while (true) {}");
+            throw new Error("expected step limit");
+          } catch (e) {
+            if (!(e instanceof SandboxError) || !e.terminated) throw e;
+          } finally {
+            sb.destroy();
+          }
+        }
+        if (i % 50 === 0 || i === cycles) {
+          if (engine.liveCount > maxLive) maxLive = engine.liveCount;
+          if (engine.sessionLiveCount > maxSessionLive) maxSessionLive = engine.sessionLiveCount;
+          if (engine.liveCount !== 0 || engine.sessionLiveCount !== 0) {
+            return Response.json({ ok: false, cycle: i, live: engine.liveCount, sessionLive: engine.sessionLiveCount });
+          }
+        }
+      }
+      return Response.json({
+        ok: true,
+        cycles,
+        liveCount: engine.liveCount,
+        sessionLiveCount: engine.sessionLiveCount,
+        maxLive,
+        maxSessionLive,
+      });
+    }
     return new Response("not found", { status: 404 });
   },
 };
 `;
   writeFileSync(join(workDir, "worker.mjs"), workerSrc);
 
+  // Also test the package.json `"workerd"` export condition via esbuild!
+  const pkgRoot = join(workDir, "cond_test", "node_modules", "@jmorrell", "moonjs");
+  mkdirSync(pkgRoot, { recursive: true });
+  cpSync(join(ROOT, "package.json"), join(pkgRoot, "package.json"));
+  cpSync(join(ROOT, "dist"), join(pkgRoot, "dist"), { recursive: true });
+  writeFileSync(
+    join(workDir, "cond_test", "entry.mjs"),
+    `import { Runtime, Sandbox, wasmModule } from "@jmorrell/moonjs";
+export default {
+  async fetch() {
+    const rt = Runtime.make({ maxSteps: 200_000 });
+    const res = await rt.execute("return 40 + 2;");
+    return Response.json({ ok: res.ok, value: res.value, isWasmModule: wasmModule instanceof WebAssembly.Module });
+  },
+};
+`,
+  );
+  const bundled = await esbuild.build({
+    entryPoints: [join(workDir, "cond_test", "entry.mjs")],
+    bundle: true,
+    format: "esm",
+    platform: "neutral",
+    conditions: ["workerd", "worker", "browser", "import"],
+    external: ["*.wasm"],
+    metafile: true,
+    outfile: join(workDir, "cond_worker.mjs"),
+    plugins: [
+      {
+        name: "rewrite-wasm",
+        setup(build) {
+          build.onResolve({ filter: /\.wasm$/ }, () => ({
+            path: "./moonjs_pkg/moonjs.wasm",
+            external: true,
+          }));
+        },
+      },
+    ],
+  });
+  const resolvedInputs = Object.keys(bundled.metafile.inputs);
+  assert.ok(
+    resolvedInputs.some((p) => p.endsWith("dist/workers.js")),
+    `Expected "workerd" condition to resolve "@jmorrell/moonjs" to dist/workers.js, got: ${JSON.stringify(resolvedInputs)}`,
+  );
+  assert.ok(
+    !resolvedInputs.some((p) => p.endsWith("dist/index.js")),
+    `Expected "workerd" condition NOT to resolve dist/index.js, got: ${JSON.stringify(resolvedInputs)}`,
+  );
+
   const port = await findFreePort();
+  const condPort = await findFreePort();
   const capnp = `using Workerd = import "/workerd/workerd.capnp";
 
 const config :Workerd.Config = (
-  services = [ (name = "main", worker = .moonjsWorker) ],
-  sockets = [ ( name = "http", address = "127.0.0.1:${port}", http = (), service = "main" ) ]
+  services = [
+    (name = "main", worker = .moonjsWorker),
+    (name = "cond", worker = .condWorker),
+  ],
+  sockets = [
+    ( name = "http", address = "127.0.0.1:${port}", http = (), service = "main" ),
+    ( name = "cond_http", address = "127.0.0.1:${condPort}", http = (), service = "cond" ),
+  ]
 );
 
 const moonjsWorker :Workerd.Worker = (
@@ -134,6 +265,15 @@ const moonjsWorker :Workerd.Worker = (
     (name = "moonjs_pkg/workers.js", esModule = embed "moonjs_pkg/workers.js"),
     (name = "moonjs_pkg/core.js", esModule = embed "moonjs_pkg/core.js"),
     (name = "moonjs_pkg/intl.js", esModule = embed "moonjs_pkg/intl.js"),
+    (name = "moonjs_pkg/moonjs.wasm", wasm = embed "moonjs_pkg/moonjs.wasm"),
+  ],
+  compatibilityDate = "2026-12-01",
+  compatibilityFlags = ["wasm_esm_integration_builtins"],
+);
+
+const condWorker :Workerd.Worker = (
+  modules = [
+    (name = "cond_worker.mjs", esModule = embed "cond_worker.mjs"),
     (name = "moonjs_pkg/moonjs.wasm", wasm = embed "moonjs_pkg/moonjs.wasm"),
   ],
   compatibilityDate = "2026-12-01",
@@ -148,6 +288,7 @@ const moonjsWorker :Workerd.Worker = (
   });
 
   const base = `http://127.0.0.1:${port}`;
+  const condBase = `http://127.0.0.1:${condPort}`;
   for (let i = 0; i < 50; i++) {
     try {
       const res = await fetch(`${base}/containment`);
@@ -180,10 +321,35 @@ const moonjsWorker :Workerd.Worker = (
   assert.equal(r3.blocked, true, JSON.stringify(r3));
   assert.match(r3.message, /step limit/i);
   console.log("  PASS  3. workerd infinite-loop containment");
-  console.log("\nALL 3 CLOUDFLARE WORKERS (workerd) E2E TESTS PASSED!");
+
+  const soakCycles = Number(process.env.MOONJS_WORKERD_SOAK_CYCLES || "300");
+  const r4 = await (await fetch(`${base}/soak?cycles=${soakCycles}`)).json();
+  assert.equal(r4.ok, true, JSON.stringify(r4));
+  assert.equal(r4.cycles, soakCycles);
+  assert.equal(r4.liveCount, 0);
+  assert.equal(r4.sessionLiveCount, 0);
+  console.log(`  PASS  4. workerd ${soakCycles}-cycle isolate soak (liveCount=0, sessionLiveCount=0)`);
+
+  const r5 = await (await fetch(condBase)).json();
+  assert.equal(r5.ok, true, JSON.stringify(r5));
+  assert.equal(r5.value, 42);
+  assert.equal(r5.isWasmModule, true);
+  console.log(`  PASS  5. package.json "workerd" export condition resolves "@jmorrell/moonjs" -> dist/workers.js`);
+
+  console.log("\nALL 5 CLOUDFLARE WORKERS (workerd) E2E TESTS PASSED!");
 } finally {
-  if (child) {
+  if (child && child.exitCode === null && child.signalCode === null) {
+    const exited = new Promise((res) => child.once("exit", res));
     child.kill("SIGTERM");
+    await Promise.race([
+      exited,
+      new Promise((res) => setTimeout(() => {
+        try { child.kill("SIGKILL"); } catch {}
+        res();
+      }, 2000)),
+    ]);
   }
-  rmSync(workDir, { recursive: true, force: true });
+  try {
+    rmSync(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  } catch {}
 }

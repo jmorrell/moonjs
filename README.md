@@ -85,9 +85,9 @@ s2.step([{ promiseId, ok: true, value: true }]);
 s2.destroy();
 ```
 
-### 3. Cloudflare Workers & Durable Objects (`@jmorrell/moonjs/workers`)
+### 3. Cloudflare Workers & Durable Objects
 
-The `@jmorrell/moonjs/workers` entrypoint statically imports `./moonjs.wasm` so `workerd` pre-compiles the `WebAssembly.Module` once at isolate startup (zero `fs`, zero `fetch`):
+`package.json` exposes a `"workerd"` export condition on `"@jmorrell/moonjs"`, so Wrangler and `@cloudflare/vite-plugin` automatically resolve `import { Runtime, Sandbox } from "@jmorrell/moonjs"` to the static-Wasm Workers entrypoint (`dist/workers.js`, zero `fs`, zero `fetch`, ~10 ms cold start). `"@jmorrell/moonjs/workers"` remains available as an explicit fallback for custom bundlers that do not enable the `workerd` condition:
 
 ```jsonc
 // wrangler.jsonc
@@ -98,7 +98,7 @@ The `@jmorrell/moonjs/workers` entrypoint statically imports `./moonjs.wasm` so 
 ```
 
 ```ts
-import { Runtime, Sandbox } from "@jmorrell/moonjs/workers";
+import { Runtime, Sandbox } from "@jmorrell/moonjs";
 
 export default {
   async fetch(request: Request): Promise<Response> {

@@ -40,6 +40,10 @@
   ],
   "exports": {
     ".": {
+      "workerd": {
+        "types": "./dist/workers.d.ts",
+        "default": "./dist/workers.js"
+      },
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
@@ -61,10 +65,19 @@
     "test": "npm run test:ts",
     "test:moon": "moon test packages/unorm packages/js --target wasm-gc && moon test packages/unorm packages/js --target native",
     "test:ts": "node tests/security.test.mjs && node tests/resumable.test.mjs && node tests/intl.test.mjs && node tests/web-globals.test.mjs",
+    "test:libraries": "node tests/libraries.test.mjs",
+    "test:soak": "node --expose-gc tests/soak.test.mjs",
+    "test:browser": "node tests/browser.test.mjs",
     "test:workers": "node tests/workers.test.mjs",
     "fuzz": "./fuzz/run.sh"
   },
   "devDependencies": {
-    "typescript": "^5.8.0"
+    "dayjs": "^1.11.23",
+    "es-toolkit": "^1.54.0",
+    "esbuild": "^0.28.2",
+    "marked": "^18.4.4",
+    "typescript": "^5.8.0",
+    "yaml": "^2.9.1",
+    "zod": "^4.6.7"
   }
 }

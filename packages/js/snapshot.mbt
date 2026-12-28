@@ -3985,9 +3985,16 @@ pub fn SandboxSession::from_bytes(
             if fr.pc_insn >= i2u32(offs.length()) {
               raise snap_err("generator PC instruction index out of range")
             }
-            let fn_regs = rt.funcs[u32i(fr.func_id)].regs
+            let fn_info = rt.funcs[u32i(fr.func_id)]
+            if !generator_kind_matches(gasync_v, fn_info) {
+              raise snap_err("generator frame kind mismatch")
+            }
+            let fn_regs = fn_info.regs
             let live = i2u32(fr.regs.length())
-            if live > fn_regs || fr.g_input >= fn_regs || fr.g_mode >= fn_regs {
+            if live > fn_regs ||
+              fr.g_input >= fn_regs ||
+              fr.g_mode >= fn_regs ||
+              (gstate != G_START && !is_valid_resume_regs(fr.g_input, fr.g_mode, fn_regs)) {
               raise snap_err("generator register indices out of range")
             }
             let env_reg = ctx.resolve_val(fr.regs[1])
@@ -4000,6 +4007,9 @@ pub fn SandboxSession::from_bytes(
             }
             deferred_gens.push((fn_val, fr.func_id))
             let hcnt = i2u32(fr.handlers.length())
+            if hcnt > 65535U {
+              raise snap_err("generator handler count out of range")
+            }
             let total_slots = live + 3U * hcnt
             ctx.check_budget((total_slots.to_uint64() + 2UL) * 8UL)
             let list = rt.new_list(total_slots)
@@ -4027,7 +4037,10 @@ pub fn SandboxSession::from_bytes(
             }
             for hi = 0; hi < fr.handlers.length(); hi = hi + 1 {
               let (h_pc_ins, h_rel, h_env_dv) = fr.handlers[hi]
-              if h_pc_ins >= i2u32(offs.length()) || (h_rel >> 1) >= fn_regs {
+              let h_dst = (h_rel >> 1).to_uint64()
+              let h_need = if (h_rel & 1U) != 0U { 5UL } else { 1UL }
+              if h_pc_ins >= i2u32(offs.length()) ||
+                h_dst + h_need > fn_regs.to_uint64() {
                 raise snap_err("generator handler PC or register out of range")
               }
               let h_env = ctx.resolve_val(h_env_dv)
