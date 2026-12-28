@@ -1,7 +1,5 @@
 #!/usr/bin/env node
-// Real Cloudflare Workers (`workerd`) E2E test for `@jmorrell/moonjs/workers`.
-// Uses `WORKERD_BIN` or `workerd` on PATH if present, otherwise installs `workerd`
-// in an isolated temp directory and cleans up afterward.
+// Real Cloudflare Workers (`workerd`) E2E test for `@jmorrell/moonjs` ("workerd" condition) & `@jmorrell/moonjs/workers`.
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -61,51 +59,63 @@ try {
   cpSync(join(ROOT, "dist"), join(workDir, "moonjs_pkg"), { recursive: true });
 
   const workerSrc = `
-import { createEngine, Runtime, Sandbox, SandboxError } from "./moonjs_pkg/workers.js";
+import { Engine, Sandbox, SandboxError } from "./moonjs_pkg/workers.js";
 
 export default {
   async fetch(request) {
     const url = new URL(request.url);
-    if (url.pathname === "/runtime") {
-      const rt = Runtime.make({
-        maxSteps: 500_000,
-        maxMemoryBytes: 8 * 1024 * 1024,
-        globals: {
-          edge: { greet: async (name) => "hello-from-workerd:" + name },
-        },
-      });
-      const res = await rt.execute(\`
+    if (url.pathname === "/run") {
+      const res = await Sandbox.run(\`
         console.log("in-workerd");
-        const msg = await edge.greet("moonjs");
+        const bytes = await edge.echo(new Uint8Array([1, 2, 3]));
         const u = new URL("https://workers.example/v1/test?k=1");
         u.searchParams.append("ok", "yes");
+        const h = new Headers({ "X-Edge": "workerd" });
+        const b = new Blob(["hi ", h.get("x-edge")]);
         const dec = new TextDecoder().decode(new TextEncoder().encode(u.href));
         const eur = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(19.95);
         const ny = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "2-digit", hour12: false }).format(new Date("2026-01-15T12:00:00Z"));
-        return { msg, dec, eur, ny, noFetch: typeof fetch === "undefined", noCaches: typeof caches === "undefined", noSetTimeout: typeof setTimeout === "undefined" };
-      \`);
+        return {
+          bytesLen: bytes instanceof Uint8Array ? bytes.length : -1,
+          dec,
+          blobText: await b.text(),
+          uuidOk: /^[0-9a-f-]{36}$/.test(crypto.randomUUID()),
+          eur,
+          ny,
+          noFetch: typeof fetch === "undefined",
+          noCaches: typeof caches === "undefined",
+          noSetTimeout: typeof setTimeout === "undefined",
+          noSubtle: typeof crypto.subtle === "undefined",
+        };
+      \`, {
+        limits: { maxSteps: 500_000, maxMemoryBytes: 8 * 1024 * 1024 },
+        globals: {
+          edge: { echo: async (u8) => u8 },
+        },
+      });
       return Response.json(res);
     }
     if (url.pathname === "/resumable") {
       const code = \`
         const u = new URL("https://durable.example/job");
-        const ok = await tools.approve("ship");
+        const ok = await tools.approve(new Uint8Array([7, 8]));
         u.searchParams.set("status", ok ? "shipped" : "cancelled");
         return u.href;
       \`;
-      const s1 = await Sandbox.start(code, { namespaces: { tools: ["approve"] } });
+      const s1 = await Sandbox.start(code, { capabilities: { tools: ["approve"] } });
       const snap = s1.toBytes();
-      const pid = s1.pendingCalls[0].promiseId;
+      const id = s1.pendingCalls[0].id;
       s1.destroy();
       const s2 = await Sandbox.fromBytes(snap);
-      s2.step([{ promiseId: pid, ok: true, value: true }]);
-      const out = { status: s2.status, value: s2.value, snapBytes: snap.byteLength };
+      const argIsU8 = s2.pendingCalls[0].args[0] instanceof Uint8Array && s2.pendingCalls[0].args[0][1] === 8;
+      s2.step([{ id, ok: true, value: true }]);
+      const out = { status: s2.status, value: s2.value, argIsU8, snapBytes: snap.byteLength };
       s2.destroy();
       return Response.json(out);
     }
     if (url.pathname === "/containment") {
-      const engine = await createEngine();
-      const sb = engine.createSandbox({ limits: { maxSteps: 20_000 } });
+      const engine = await Engine.create();
+      const sb = engine.create({ limits: { maxSteps: 20_000 } });
       try {
         sb.eval("try { while (true) {} } catch { 'escaped' }");
         return Response.json({ blocked: false });
@@ -121,19 +131,24 @@ export default {
 `;
   writeFileSync(join(workDir, "worker.mjs"), workerSrc);
 
-  // Also test the package.json `"workerd"` export condition via esbuild!
+  // Verify the package.json `"workerd"` export condition via esbuild!
   const pkgRoot = join(workDir, "cond_test", "node_modules", "@jmorrell", "moonjs");
   mkdirSync(pkgRoot, { recursive: true });
   cpSync(join(ROOT, "package.json"), join(pkgRoot, "package.json"));
   cpSync(join(ROOT, "dist"), join(pkgRoot, "dist"), { recursive: true });
   writeFileSync(
     join(workDir, "cond_test", "entry.mjs"),
-    `import { Runtime, Sandbox, wasmModule } from "@jmorrell/moonjs";
+    `import { Engine, Sandbox, wasmModule } from "@jmorrell/moonjs";
 export default {
   async fetch() {
-    const rt = Runtime.make({ maxSteps: 200_000 });
-    const res = await rt.execute("return 40 + 2;");
-    return Response.json({ ok: res.ok, value: res.value, isWasmModule: wasmModule instanceof WebAssembly.Module });
+    const res = await Sandbox.run("return 40 + 2;", { limits: { maxSteps: 200_000 } });
+    const eng = await Engine.create();
+    return Response.json({
+      ok: res.ok,
+      value: res.value,
+      isEngine: eng instanceof Engine,
+      isWasmModule: wasmModule instanceof WebAssembly.Module,
+    });
   },
 };
 `,
@@ -189,6 +204,8 @@ const moonjsWorker :Workerd.Worker = (
     (name = "worker.mjs", esModule = embed "worker.mjs"),
     (name = "moonjs_pkg/workers.js", esModule = embed "moonjs_pkg/workers.js"),
     (name = "moonjs_pkg/core.js", esModule = embed "moonjs_pkg/core.js"),
+    (name = "moonjs_pkg/types.js", esModule = embed "moonjs_pkg/types.js"),
+    (name = "moonjs_pkg/wire.js", esModule = embed "moonjs_pkg/wire.js"),
     (name = "moonjs_pkg/intl.js", esModule = embed "moonjs_pkg/intl.js"),
     (name = "moonjs_pkg/moonjs.wasm", wasm = embed "moonjs_pkg/moonjs.wasm"),
   ],
@@ -224,32 +241,37 @@ const condWorker :Workerd.Worker = (
 
   console.log("=== MoonJS Cloudflare Workers (workerd) E2E Tests ===");
 
-  const r1 = await (await fetch(`${base}/runtime`)).json();
+  const r1 = await (await fetch(`${base}/run`)).json();
   assert.equal(r1.ok, true, JSON.stringify(r1));
-  assert.equal(r1.value.msg, "hello-from-workerd:moonjs");
+  assert.equal(r1.value.bytesLen, 3);
   assert.equal(r1.value.dec, "https://workers.example/v1/test?k=1&ok=yes");
+  assert.equal(r1.value.blobText, "hi workerd");
+  assert.equal(r1.value.uuidOk, true);
   assert.match(r1.value.eur, /19,95/);
   assert.equal(r1.value.ny, "07");
   assert.equal(r1.value.noFetch, true);
   assert.equal(r1.value.noCaches, true);
   assert.equal(r1.value.noSetTimeout, true);
+  assert.equal(r1.value.noSubtle, true);
   assert.deepEqual(r1.logs, ["in-workerd"]);
-  console.log("  PASS  1. workerd Runtime.make + default Intl + default URL/TextEncoder + zero ambient authority");
+  console.log("  PASS  1. workerd Sandbox.run + rich Uint8Array wire + default Intl + Web Globals (Headers/Blob/crypto/URL) + zero ambient authority");
 
   const r2 = await (await fetch(`${base}/resumable`)).json();
   assert.equal(r2.status, "completed");
   assert.equal(r2.value, "https://durable.example/job?status=shipped");
+  assert.equal(r2.argIsU8, true);
   assert.ok(r2.snapBytes > 0 && r2.snapBytes < 2048, `Unexpected snapBytes: ${r2.snapBytes}`);
-  console.log(`  PASS  2. workerd Sandbox.start -> toBytes (${r2.snapBytes} B) -> fromBytes -> step`);
+  console.log(`  PASS  2. workerd Sandbox.start -> toBytes (${r2.snapBytes} B) -> fromBytes (rich Uint8Array arg!) -> step`);
 
   const r3 = await (await fetch(`${base}/containment`)).json();
   assert.equal(r3.blocked, true, JSON.stringify(r3));
   assert.match(r3.message, /step limit/i);
-  console.log("  PASS  3. workerd infinite-loop containment");
+  console.log("  PASS  3. workerd Engine.create() infinite-loop containment");
 
   const r4 = await (await fetch(condBase)).json();
   assert.equal(r4.ok, true, JSON.stringify(r4));
   assert.equal(r4.value, 42);
+  assert.equal(r4.isEngine, true);
   assert.equal(r4.isWasmModule, true);
   console.log(`  PASS  4. package.json "workerd" export condition resolves "@jmorrell/moonjs" -> dist/workers.js`);
 

@@ -25,7 +25,27 @@ pub const TAG_SYMBOL : UInt64 = 0xFFFD
 
 pub fn compile_script(String, name? : String) -> CompiledScript raise JsError
 
+pub fn decode_base64_strict(String, Int32) -> Result[Bytes, String]
+
 pub fn is_identifier_start(UInt32) -> Bool
+
+pub fn js_value_to_wire_json(JsValue) -> String
+
+pub fn js_values_to_wire_json(ArrayView[JsValue]) -> String
+
+pub fn json_quote(String) -> String
+
+pub fn parse_int_strict(String) -> Int32?
+
+pub fn parse_plain_json(String) -> Result[JsValue, String]
+
+pub fn parse_resolutions_wire_json(String, SandboxLimits) -> Result[Array[HostCallResolution], String]
+
+pub fn parse_u64_decimal(String) -> UInt64?
+
+pub fn parse_wire_args_json(String, SandboxLimits) -> Result[Array[JsValue], String]
+
+pub fn parse_wire_json(String, SandboxLimits) -> Result[JsValue, String]
 
 pub fn run_test262_case(String, String, String, String, String, Bool, ArrayView[(String, String)], ArrayView[(String, String)], binary_fixtures? : ArrayView[(String, Bytes)], max_steps? : UInt64, heap_limit? : Int32, clock? : (() -> Double)?) -> String
 
@@ -40,6 +60,14 @@ pub let val_null : Value
 pub let val_true : Value
 
 pub let val_undefined : Value
+
+pub fn write_base64(Bytes, StringBuilder) -> Unit
+
+pub fn write_js_value_wire_json(JsValue, StringBuilder) -> Unit
+
+pub fn write_js_values_wire_json(ArrayView[JsValue], StringBuilder) -> Unit
+
+pub fn write_json_str_array(Array[String], StringBuilder) -> Unit
 
 // Errors
 #derive(Eq, @debug.Debug)
@@ -72,11 +100,11 @@ pub(all) struct DeterminismConfig {
 pub(all) struct HostCallResolution {
   promise_id : Int32
   ok : Bool
-  value_json : String
+  value : JsValue
   error : String
 }
 pub fn HostCallResolution::err(Int32, String) -> Self
-pub fn HostCallResolution::ok(Int32, String) -> Self
+pub fn HostCallResolution::ok(Int32, JsValue) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) enum HostResult {
@@ -105,6 +133,13 @@ pub(all) enum JsValue {
   Array(Array[JsValue])
   Object(Map[String, JsValue])
   Bytes(Bytes)
+  TypedArray(String, Bytes)
+  Date(Double)
+  RegExp(String, String)
+  Map(Array[(JsValue, JsValue)])
+  Set(Array[JsValue])
+  Error(String, String)
+  DomException(String, String)
 }
 
 #derive(Eq, @debug.Debug)
@@ -127,7 +162,7 @@ pub(all) struct PendingHostCall {
   promise_id : Int32
   ns : String
   name : String
-  args_json : String
+  args : Array[JsValue]
 }
 
 #derive(Eq, @debug.Debug)
@@ -152,6 +187,7 @@ pub fn Runtime::clear_logs(Self) -> Unit
 pub fn Runtime::collect(Self) -> Unit
 pub fn Runtime::create_realm(Self) -> Value raise Throw
 pub fn Runtime::define_host_function(Self, String, host_name? : String, arity? : Int32) -> Unit
+pub fn Runtime::define_host_namespace_function(Self, String, String, host_name? : String, arity? : Int32) -> Unit
 pub fn Runtime::detach_array_buffer(Self, Value) -> Unit raise Throw
 pub fn Runtime::dispose(Self) -> Unit
 pub fn Runtime::drain_jobs(Self) -> Unit raise JsError
@@ -168,6 +204,7 @@ pub fn Runtime::from_js_value(Self, JsValue) -> Value raise Throw
 pub fn Runtime::global(Self) -> Value
 pub fn Runtime::has_module_source(Self, String) -> Bool
 pub fn Runtime::heap_bytes(Self) -> UInt64
+pub fn Runtime::init_now_ms(Self, Double) -> Unit
 pub fn Runtime::is_terminated(Self) -> Bool
 pub fn Runtime::key(Self, String) -> Key
 pub fn Runtime::limits(Self) -> SandboxLimits
@@ -193,6 +230,7 @@ pub fn Runtime::run_compiled(Self, CompiledScript) -> JsValue raise JsError
 pub fn Runtime::run_jobs(Self) -> Unit raise Throw
 pub fn Runtime::run_module(Self, String, String, inline? : Bool) -> Value raise Throw
 pub fn Runtime::set_clock(Self, (() -> Double)?) -> Unit
+pub fn Runtime::set_crypto_key(Self, Bytes) -> Bool
 pub fn Runtime::set_date_zone(Self, String, BytesView) -> Bool
 pub fn Runtime::set_dynamic_import_loader(Self, ((Int32, String, Bool) -> Bool)?) -> Unit
 pub fn Runtime::set_gc_stress(Self, Bool) -> Unit
@@ -225,23 +263,25 @@ pub fn SandboxLimits::default() -> Self
 type SandboxSession
 pub fn SandboxSession::current_result(Self) -> SandboxStepResult
 pub fn SandboxSession::dispose(Self) -> Unit
-pub fn SandboxSession::from_bytes(Bytes, limits? : SandboxLimits, expected_namespaces? : Map[String, Array[(String, Int32)]]?, bridge? : &JsHostBridge, expected_web_globals? : Bool?) -> Self raise JsError
+pub fn SandboxSession::from_bytes(Bytes, limits? : SandboxLimits, expected_namespaces? : Map[String, Array[(String, Int32)]]?, bridge? : &JsHostBridge, expected_web_globals? : Bool?, now_ms? : Double?, seed? : UInt64?, crypto_key? : Bytes?) -> Self raise JsError
 pub fn SandboxSession::heap_bytes(Self) -> UInt64
 pub fn SandboxSession::is_completed(Self) -> Bool
 pub fn SandboxSession::is_failed(Self) -> Bool
 pub fn SandboxSession::is_suspended(Self) -> Bool
+pub fn SandboxSession::limits(Self) -> SandboxLimits
 pub fn SandboxSession::logs(Self) -> Array[String]
-pub fn SandboxSession::new(namespaces? : Map[String, Array[(String, Int32)]], limits? : SandboxLimits, determinism? : DeterminismConfig?, bridge? : &JsHostBridge, web_globals? : Bool) -> Self
+pub fn SandboxSession::new(namespaces? : Map[String, Array[(String, Int32)]], limits? : SandboxLimits, determinism? : DeterminismConfig?, bridge? : &JsHostBridge, web_globals? : Bool, crypto_key? : Bytes?) -> Self
 pub fn SandboxSession::pending_calls(Self) -> Array[PendingHostCall]
 pub fn SandboxSession::start(Self, String, name? : String) -> SandboxStepResult
 pub fn SandboxSession::step(Self, ArrayView[HostCallResolution]) -> SandboxStepResult
 pub fn SandboxSession::steps_used(Self) -> UInt64
 pub fn SandboxSession::to_bytes(Self) -> Bytes raise JsError
 pub fn SandboxSession::unhandled_rejections(Self) -> Array[String]
+pub fn SandboxSession::validate_resolutions(Self, ArrayView[HostCallResolution]) -> Result[Unit, String]
 
 #derive(Eq, @debug.Debug)
 pub(all) enum SandboxStepResult {
-  Completed(String, Array[String], Array[String])
+  Completed(JsValue, Array[String], Array[String])
   Suspended(Array[PendingHostCall], Array[String], Array[String])
   Failed(String, Array[String], Array[String])
 }

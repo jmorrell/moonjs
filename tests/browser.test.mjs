@@ -71,7 +71,7 @@ window.addEventListener("unhandledrejection", (ev) => {
 });
 
 try {
-  const { createEngine, Runtime, Sandbox, SandboxError } = await import("./dist/index.js");
+  const { Engine, Sandbox, SandboxError } = await import("./dist/index.js");
   const results = [];
 
   async function runTest(name, fn) {
@@ -80,36 +80,39 @@ try {
     results.push({ name, ms: +(performance.now() - t0).toFixed(2) });
   }
 
-  await runTest("1. Runtime.make async host callbacks, logs, and zero ambient authority", async () => {
-    const rt = Runtime.make({
-      maxSteps: 500_000,
-      maxMemoryBytes: 8 * 1024 * 1024,
-      globals: {
-        browserHost: {
-          greet: async (who) => "hello-browser:" + who,
-          sum: async (a, b) => a + b,
-        },
-      },
-    });
-    const res = await rt.execute(\`
+  await runTest("1. Sandbox.run async host callbacks, rich wire values, logs, and zero ambient authority", async () => {
+    const res = await Sandbox.run(\`
       console.log("browser-log-1");
-      const [msg, total] = await Promise.all([
+      const [msg, total, bytes] = await Promise.all([
         browserHost.greet("moonjs"),
         browserHost.sum(19, 23),
+        browserHost.echo(new Uint8Array([4, 5, 6])),
       ]);
       return {
         msg,
         total,
+        bytesOk: bytes instanceof Uint8Array && bytes[2] === 6,
         noWindow: typeof window === "undefined",
         noDocument: typeof document === "undefined",
         noFetch: typeof fetch === "undefined",
         noSetTimeout: typeof setTimeout === "undefined",
+        noSubtle: typeof crypto.subtle === "undefined",
       };
-    \`);
-    if (!res.ok) throw new Error("Runtime failed: " + res.error);
+    \`, {
+      limits: { maxSteps: 500_000, maxMemoryBytes: 8 * 1024 * 1024 },
+      globals: {
+        browserHost: {
+          greet: async (who) => "hello-browser:" + who,
+          sum: async (a, b) => a + b,
+          echo: async (u8) => u8,
+        },
+      },
+    });
+    if (!res.ok) throw new Error("Sandbox.run failed: " + res.error);
     if (res.value.msg !== "hello-browser:moonjs") throw new Error("bad msg: " + res.value.msg);
     if (res.value.total !== 42) throw new Error("bad total: " + res.value.total);
-    if (!res.value.noWindow || !res.value.noDocument || !res.value.noFetch || !res.value.noSetTimeout) {
+    if (!res.value.bytesOk) throw new Error("bad Uint8Array wire roundtrip");
+    if (!res.value.noWindow || !res.value.noDocument || !res.value.noFetch || !res.value.noSetTimeout || !res.value.noSubtle) {
       throw new Error("ambient authority leaked: " + JSON.stringify(res.value));
     }
     if (JSON.stringify(res.logs) !== JSON.stringify(["browser-log-1"])) {
@@ -118,8 +121,7 @@ try {
   });
 
   await runTest("2. Intl.NumberFormat & Intl.DateTimeFormat (default UTC + custom timeZone)", async () => {
-    const rt = Runtime.make({ maxSteps: 500_000 });
-    const r = await rt.execute(\`
+    const r = await Sandbox.run(\`
       const eur = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(1234.5);
       const utcTz = new Intl.DateTimeFormat("en-US").resolvedOptions().timeZone;
       const nyHour = new Intl.DateTimeFormat("en-US", {
@@ -128,31 +130,42 @@ try {
         hour12: false,
       }).format(new Date("2026-01-15T12:00:00Z"));
       return { eur, utcTz, nyHour };
-    \`);
+    \`, { limits: { maxSteps: 500_000 } });
     if (!r.ok) throw new Error("Intl failed: " + r.error);
     if (!/1\\.234,50/.test(r.value.eur)) throw new Error("bad eur: " + r.value.eur);
     if (r.value.utcTz !== "UTC") throw new Error("expected default UTC tz, got " + r.value.utcTz);
     if (r.value.nyHour !== "07") throw new Error("expected NY hour 07, got " + r.value.nyHour);
   });
 
-  await runTest("3. Web Globals: URL, URLSearchParams, TextEncoder, TextDecoder, structuredClone", async () => {
-    const rt = Runtime.make({ maxSteps: 500_000 });
-    const r = await rt.execute(\`
+  await runTest("3. Web Globals: URL, TextEncoder, Headers, Blob, EventTarget, DOMException, crypto, performance, structuredClone", async () => {
+    const r = await Sandbox.run(\`
       const u = new URL("https://browser.example/v1/items?b=2&a=1");
       u.searchParams.sort();
       u.searchParams.append("ok", "true");
       const bytes = new TextEncoder().encode("MoonJS 🚀 " + u.href);
       const decoded = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      const h = new Headers({ "X-App": "MoonJS" });
+      const b = new Blob(["Hello ", h.get("x-app")], { type: "text/plain" });
+      const et = new EventTarget();
+      let gotEv = "";
+      et.addEventListener("hi", (e) => { gotEv = e.detail; });
+      et.dispatchEvent(new CustomEvent("hi", { detail: "browser" }));
+      const domEx = new DOMException("ok", "AbortError");
       const obj = { arr: [1, 2], date: new Date(1700000000000) };
       obj.self = obj;
       const cloned = structuredClone(obj);
       return {
         href: u.href,
         decoded,
+        blobText: await b.text(),
+        gotEv,
+        domOk: domEx instanceof Error && domEx instanceof DOMException && domEx.code === 20,
+        uuidOk: /^[0-9a-f-]{36}$/.test(crypto.randomUUID()),
+        perfNow: performance.now(),
         cyclic: cloned.self === cloned && cloned !== obj,
         ts: cloned.date.getTime(),
       };
-    \`);
+    \`, { limits: { maxSteps: 500_000 } });
     if (!r.ok) throw new Error("Web Globals failed: " + r.error);
     if (r.value.href !== "https://browser.example/v1/items?a=1&b=2&ok=true") {
       throw new Error("bad href: " + r.value.href);
@@ -160,31 +173,43 @@ try {
     if (!r.value.decoded.startsWith("MoonJS 🚀 https://browser.example/")) {
       throw new Error("bad decoded: " + r.value.decoded);
     }
+    if (r.value.blobText !== "Hello MoonJS" || r.value.gotEv !== "browser" || !r.value.domOk || !r.value.uuidOk || r.value.perfNow !== 0) {
+      throw new Error("bad new Web Globals: " + JSON.stringify(r.value));
+    }
     if (!r.value.cyclic || r.value.ts !== 1700000000000) {
       throw new Error("bad structuredClone: " + JSON.stringify(r.value));
     }
   });
 
-  await runTest("4. Resumable Sandbox.start -> toBytes() -> fromBytes() -> step() in browser", async () => {
+  await runTest("4. Resumable Sandbox.start -> toBytes() -> fromBytes() -> step() with rich wire values in browser", async () => {
     const code = \`
       const u = new URL("https://resume.example/task");
-      const approved = await tools.approve("release");
-      u.searchParams.set("state", approved ? "released" : "blocked");
-      return u.href;
+      const res = await tools.approve(new Map([["action", "release"]]));
+      u.searchParams.set("state", res.ok ? "released" : "blocked");
+      return { href: u.href, when: res.when };
     \`;
-    const s1 = await Sandbox.start(code, { namespaces: { tools: [["approve", 1]] } });
+    const s1 = await Sandbox.start(code, { capabilities: { tools: [["approve", 1]] } });
     if (s1.status !== "suspended" || s1.pendingCalls.length !== 1) {
       throw new Error("expected suspended s1");
     }
     const snap = s1.toBytes();
-    const pid = s1.pendingCalls[0].promiseId;
+    const id = s1.pendingCalls[0].id;
     s1.destroy();
 
     const s2 = await Sandbox.fromBytes(snap);
     try {
-      s2.step([{ promiseId: pid, ok: true, value: true }]);
-      if (s2.status !== "completed" || s2.value !== "https://resume.example/task?state=released") {
-        throw new Error("bad resumed result: " + JSON.stringify({ status: s2.status, value: s2.value, error: s2.error }));
+      const m = s2.pendingCalls[0].args[0];
+      if (!(m instanceof Map) || m.get("action") !== "release") {
+        throw new Error("rich Map arg did not survive snapshot");
+      }
+      s2.step([{ id, ok: true, value: { ok: true, when: new Date(1700000000000) } }]);
+      if (
+        s2.status !== "completed" ||
+        s2.value.href !== "https://resume.example/task?state=released" ||
+        !(s2.value.when instanceof Date) ||
+        s2.value.when.getTime() !== 1700000000000
+      ) {
+        throw new Error("bad resumed result: " + JSON.stringify({ status: s2.status, error: s2.error }));
       }
       if (snap.byteLength <= 0 || snap.byteLength > 2048) {
         throw new Error("unexpected snap size: " + snap.byteLength);
@@ -194,9 +219,9 @@ try {
     }
   });
 
-  await runTest("5. Step-limit infinite-loop containment (uncatchable SandboxError)", async () => {
-    const engine = await createEngine();
-    const sb = engine.createSandbox({ limits: { maxSteps: 20_000 } });
+  await runTest("5. Step-limit infinite-loop containment via Engine.create()", async () => {
+    const engine = await Engine.create();
+    const sb = engine.create({ limits: { maxSteps: 20_000 } });
     let blocked = false;
     let msg = "";
     try {
@@ -312,22 +337,28 @@ try {
   });
 
   const timeoutMs = 30_000;
+  let timeoutId;
+  let exitTimerId;
   const report = await Promise.race([
     reportPromise,
-    new Promise((_, rej) =>
-      setTimeout(
+    new Promise((_, rej) => {
+      timeoutId = setTimeout(
         () => rej(new Error(`Browser test timed out after ${timeoutMs}ms\n${stderrBuf.slice(-1000)}`)),
         timeoutMs,
-      ),
-    ),
+      );
+      timeoutId.unref();
+    }),
     new Promise((_, rej) => {
       child.on("exit", (code, sig) => {
-        setTimeout(() => {
+        exitTimerId = setTimeout(() => {
           rej(new Error(`Chrome exited before reporting (code=${code}, sig=${sig})\n${stderrBuf.slice(-1000)}`));
         }, 500);
+        exitTimerId.unref();
       });
     }),
   ]);
+  clearTimeout(timeoutId);
+  clearTimeout(exitTimerId);
 
   assert.equal(report.ok, true, `Browser E2E failed: ${report.fatal || JSON.stringify(report)}`);
   assert.equal(wasmFetched, true, "Expected browser to fetch /dist/moonjs.wasm over HTTP");

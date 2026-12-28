@@ -46,6 +46,9 @@ const SNAP_FLAG_READY : Int = 8
 const SNAP_FLAG_WEB_GLOBALS : Int = 16
 
 ///|
+const SNAP_FLAG_CRYPTO_STATE : Int = 32
+
+///|
 const RAW_PC_TAG : UInt64 = 0x8000_0000_0000UL
 
 ///|
@@ -1483,11 +1486,10 @@ pub fn SandboxSession::to_bytes(self : SandboxSession) -> Bytes raise JsError {
   for s in self.state.unhandled_rejections {
     unh_sids.push(enc.intern_str(s))
   }
-  let term_sid = if self.state.status == Completed ||
-    self.state.status == Failed {
-    enc.intern_str(self.state.terminal_text)
-  } else {
-    0U
+  let term_sid = match self.state.status {
+    Completed => enc.intern_str(js_value_to_wire_json(self.state.terminal_value))
+    Failed => enc.intern_str(self.state.terminal_text)
+    _ => 0U
   }
   let pending_sids : Array[(Int, UInt32, UInt32, UInt32, Value)] = []
   for c in self.state.pending_calls {
@@ -1498,7 +1500,7 @@ pub fn SandboxSession::to_bytes(self : SandboxSession) -> Bytes raise JsError {
             c.promise_id,
             enc.intern_str(c.ns),
             enc.intern_str(c.name),
-            enc.intern_str(c.args_json),
+            enc.intern_str(js_values_to_wire_json(c.args)),
             pv,
           ),
         )
@@ -1663,6 +1665,7 @@ pub fn SandboxSession::to_bytes(self : SandboxSession) -> Bytes raise JsError {
   if self.rt.web_globals {
     flags = flags | SNAP_FLAG_WEB_GLOBALS
   }
+  flags = flags | SNAP_FLAG_CRYPTO_STATE
   match self.state.status {
     Completed => flags = flags | SNAP_FLAG_COMPLETED
     Failed => flags = flags | SNAP_FLAG_FAILED
@@ -1696,6 +1699,10 @@ pub fn SandboxSession::to_bytes(self : SandboxSession) -> Bytes raise JsError {
   // Section 2: Session Metadata & Determinism
   write_f64_le(out, self.rt.now_ms_val)
   write_u64_le(out, self.rt.random)
+  for i = 0; i < 8; i = i + 1 {
+    write_u32_le(out, self.rt.crypto_key[i])
+  }
+  write_uleb64(out, self.rt.crypto_counter)
   write_uleb(out, i2u32(self.state.next_promise_id))
   write_uleb(out, i2u32(ns_sids.length()))
   for ns in ns_sids {
@@ -1887,13 +1894,23 @@ fn SnapDecoder::read_sid(self : SnapDecoder) -> Int raise JsError {
 
 ///|
 fn SnapDecoder::str_at(self : SnapDecoder, sid : Int) -> String raise JsError {
+  let s = self.internal_str_at(sid)
+  if s.length() > self.max_str {
+    raise snap_err("string length exceeds max_string_len")
+  }
+  s
+}
+
+///|
+/// Decode a snapshot string-pool entry without enforcing guest `max_string_len`
+/// (used for internal wire JSON envelopes and log/error metadata, which are
+/// already bounded by continuous `dec.charge` against `heap_limit` and whose
+/// embedded guest strings are individually checked during wire parsing).
+fn SnapDecoder::internal_str_at(self : SnapDecoder, sid : Int) -> String {
   match self.str_text_cache[sid] {
     Some(s) => s
     None => {
       let s = @parse.wtf8_to_string(self.str_raw[sid][:])
-      if s.length() > self.max_str {
-        raise snap_err("string length exceeds max_string_len")
-      }
       self.str_text_cache[sid] = Some(s)
       s
     }
@@ -2914,7 +2931,7 @@ fn RestoreCtx::validate_state_object(
     if !target.is_undefined() && rt.class_of(target) != expected {
       raise snap_err("invalid collection iterator target")
     }
-  } else if sk >= STATE_URL && sk <= STATE_ABORT_SIGNAL {
+  } else if sk >= STATE_URL && sk <= STATE_BLOB {
     if !rt.web_globals {
       raise snap_err("web global state not allowed when webGlobals is false")
     }
@@ -2941,24 +2958,7 @@ fn RestoreCtx::validate_state_object(
       if hcount != 3U {
         raise snap_err("URLSearchParams state requires exactly 3 hidden slots")
       }
-      let arr = rt.hidden(o, 1U)
-      if rt.class_of(arr) != CLASS_ARRAY {
-        raise snap_err("URLSearchParams entries must be Array")
-      }
-      let alen = rt.array_len(arr.ix())
-      if (alen & 1U) != 0U {
-        raise snap_err("URLSearchParams entries length must be even")
-      }
-      for ei = 0U; ei < alen; ei = ei + 1U {
-        let ev = try {
-          rt.get(arr, Key::index(ei))
-        } catch {
-          _ => raise snap_err("URLSearchParams entry unreadable")
-        }
-        if !ev.is_string() {
-          raise snap_err("URLSearchParams entries must be strings")
-        }
-      }
+      self.validate_string_pair_array(rt.hidden(o, 1U), "URLSearchParams")
       let owner = rt.hidden(o, 2U)
       if !owner.is_undefined() {
         if !rt.is_state(owner, STATE_URL) || rt.hidden(owner, 10U) != o {
@@ -3005,44 +3005,22 @@ fn RestoreCtx::validate_state_object(
       if hcount != 2U || !rt.is_state(rt.hidden(o, 1U), STATE_ABORT_SIGNAL) {
         raise snap_err("AbortController signal slot invalid")
       }
-    } else {
-      // STATE_ABORT_SIGNAL
-      if hcount != 6U {
-        raise snap_err("AbortSignal state requires exactly 6 hidden slots")
+    } else if sk == STATE_ABORT_SIGNAL {
+      if hcount != 7U {
+        raise snap_err("AbortSignal state requires exactly 7 hidden slots")
       }
-      if !rt.hidden(o, 1U).is_bool() {
+      self.validate_event_listeners(rt.hidden(o, 1U))
+      if !rt.hidden(o, 2U).is_bool() {
         raise snap_err("AbortSignal aborted flag must be bool")
       }
-      self.check_guest_value(rt.hidden(o, 2U), false)
-      let onabort = rt.hidden(o, 3U)
+      self.check_guest_value(rt.hidden(o, 3U), false)
+      let onabort = rt.hidden(o, 4U)
       if !onabort.is_null() && !rt.is_callable(onabort) {
         raise snap_err("AbortSignal onabort must be null or callable")
       }
-      let larr = rt.hidden(o, 4U)
       let darr = rt.hidden(o, 5U)
-      if rt.class_of(larr) != CLASS_ARRAY || rt.class_of(darr) != CLASS_ARRAY {
-        raise snap_err("AbortSignal listener/dependent lists must be Arrays")
-      }
-      let llen = rt.array_len(larr.ix())
-      if (llen & 1U) != 0U {
-        raise snap_err("AbortSignal listener list must have even length")
-      }
-      let mut li = 0U
-      while li + 1U < llen {
-        let cb = try {
-          rt.get(larr, Key::index(li))
-        } catch {
-          _ => raise snap_err("AbortSignal listener unreadable")
-        }
-        let once_v = try {
-          rt.get(larr, Key::index(li + 1U))
-        } catch {
-          _ => raise snap_err("AbortSignal listener flag unreadable")
-        }
-        if (!rt.is_callable(cb) && !cb.is_object()) || !once_v.is_bool() {
-          raise snap_err("AbortSignal listener pair invalid")
-        }
-        li = li + 2U
+      if rt.class_of(darr) != CLASS_ARRAY {
+        raise snap_err("AbortSignal dependent list must be Array")
       }
       let dlen = rt.array_len(darr.ix())
       for di = 0U; di < dlen; di = di + 1U {
@@ -3055,12 +3033,182 @@ fn RestoreCtx::validate_state_object(
           raise snap_err("AbortSignal dependent must be AbortSignal")
         }
       }
+      let carr = rt.hidden(o, 6U)
+      if rt.class_of(carr) != CLASS_ARRAY {
+        raise snap_err("AbortSignal cleanup_targets must be Array")
+      }
+      let clen = rt.array_len(carr.ix())
+      for ci = 0U; ci < clen; ci = ci + 1U {
+        let tgt = try {
+          rt.get(carr, Key::index(ci))
+        } catch {
+          _ => raise snap_err("AbortSignal cleanup target unreadable")
+        }
+        if !rt.is_web_event_target(tgt) {
+          raise snap_err("AbortSignal cleanup target must be EventTarget")
+        }
+      }
+    } else if sk == STATE_EVENT {
+      if hcount != 7U {
+        raise snap_err("Event state requires exactly 7 hidden slots")
+      }
+      self.validate_event_slots(o)
+    } else if sk == STATE_CUSTOM_EVENT {
+      if hcount != 8U {
+        raise snap_err("CustomEvent state requires exactly 8 hidden slots")
+      }
+      self.validate_event_slots(o)
+      self.check_guest_value(rt.hidden(o, 7U), false)
+    } else if sk == STATE_EVENT_TARGET {
+      if hcount != 2U {
+        raise snap_err("EventTarget state requires exactly 2 hidden slots")
+      }
+      self.validate_event_listeners(rt.hidden(o, 1U))
+    } else if sk == STATE_HEADERS {
+      if hcount != 2U {
+        raise snap_err("Headers state requires exactly 2 hidden slots")
+      }
+      self.validate_string_pair_array(rt.hidden(o, 1U), "Headers")
+    } else if sk == STATE_HEADERS_ITERATOR {
+      if hcount != 4U {
+        raise snap_err("Headers iterator requires exactly 4 hidden slots")
+      }
+      let target = rt.hidden(o, 1U)
+      if !target.is_undefined() {
+        self.validate_string_pair_array(target, "Headers iterator")
+      }
+      if !rt.hidden(o, 2U).is_int() || rt.hidden(o, 2U).as_int() < 0 {
+        raise snap_err("Headers iterator index invalid")
+      }
+      let mode = rt.hidden(o, 3U)
+      if !mode.is_int() || mode.as_int() < 0 || mode.as_int() > 2 {
+        raise snap_err("Headers iterator mode invalid")
+      }
+    } else {
+      // STATE_BLOB
+      if hcount != 3U {
+        raise snap_err("Blob state requires exactly 3 hidden slots")
+      }
+      let buf = rt.hidden(o, 1U)
+      if rt.class_of(buf) != CLASS_ARRAY_BUFFER ||
+        rt.hidden(buf, 2U) == val_true {
+        raise snap_err("Blob backing buffer must be non-shared ArrayBuffer")
+      }
+      let bidx_v = rt.hidden(buf, 0U)
+      if !bidx_v.is_int() ||
+        bidx_v.as_int() < 0 ||
+        bidx_v.as_int() >= rt.buffers.length() {
+        raise snap_err("Blob backing buffer is detached or invalid")
+      }
+      if !rt.hidden(o, 2U).is_string() {
+        raise snap_err("Blob type must be string")
+      }
     }
   }
 }
 
 ///|
-/// Unified three-color cycle detector across any cell-pointer edge relation.
+fn RestoreCtx::validate_event_listeners(
+  self : RestoreCtx,
+  larr : Value,
+) -> Unit raise JsError {
+  let rt = self.rt
+  if rt.class_of(larr) != CLASS_ARRAY {
+    raise snap_err("EventTarget listener list must be Array")
+  }
+  let llen = rt.array_len(larr.ix())
+  if (llen & 3U) != 0U {
+    raise snap_err("EventTarget listener list length must be a multiple of 4")
+  }
+  let mut li = 0U
+  while li + 3U < llen {
+    let ty = try {
+      rt.get(larr, Key::index(li))
+    } catch {
+      _ => raise snap_err("EventTarget listener type unreadable")
+    }
+    let cb = try {
+      rt.get(larr, Key::index(li + 1U))
+    } catch {
+      _ => raise snap_err("EventTarget listener callback unreadable")
+    }
+    let fl = try {
+      rt.get(larr, Key::index(li + 2U))
+    } catch {
+      _ => raise snap_err("EventTarget listener flags unreadable")
+    }
+    let sig = try {
+      rt.get(larr, Key::index(li + 3U))
+    } catch {
+      _ => raise snap_err("EventTarget listener signal unreadable")
+    }
+    if !ty.is_string() ||
+      (!rt.is_callable(cb) && !cb.is_object()) ||
+      !fl.is_int() ||
+      fl.as_int() < 0 ||
+      fl.as_int() > 7 ||
+      (!sig.is_null() && !rt.is_state(sig, STATE_ABORT_SIGNAL)) {
+      raise snap_err("EventTarget listener tuple invalid")
+    }
+    li = li + 4U
+  }
+}
+
+///|
+fn RestoreCtx::validate_string_pair_array(
+  self : RestoreCtx,
+  arr : Value,
+  label : String,
+) -> Unit raise JsError {
+  let rt = self.rt
+  if rt.class_of(arr) != CLASS_ARRAY {
+    raise snap_err("\{label} entries must be Array")
+  }
+  let alen = rt.array_len(arr.ix())
+  if (alen & 1U) != 0U {
+    raise snap_err("\{label} entries length must be even")
+  }
+  for ei = 0U; ei < alen; ei = ei + 1U {
+    let ev = try {
+      rt.get(arr, Key::index(ei))
+    } catch {
+      _ => raise snap_err("\{label} entry unreadable")
+    }
+    if !ev.is_string() {
+      raise snap_err("\{label} entries must be strings")
+    }
+  }
+}
+
+///|
+fn RestoreCtx::validate_event_slots(
+  self : RestoreCtx,
+  o : Value,
+) -> Unit raise JsError {
+  let rt = self.rt
+  if !rt.hidden(o, 1U).is_string() {
+    raise snap_err("Event type must be string")
+  }
+  let fl = rt.hidden(o, 2U)
+  if !fl.is_int() || fl.as_int() < 0 || fl.as_int() > 255 {
+    raise snap_err("Event flags invalid")
+  }
+  let tgt = rt.hidden(o, 3U)
+  if !tgt.is_null() && !tgt.is_object() {
+    raise snap_err("Event target must be null or object")
+  }
+  let ctgt = rt.hidden(o, 4U)
+  if !ctgt.is_null() && !ctgt.is_object() {
+    raise snap_err("Event currentTarget must be null or object")
+  }
+  if !rt.hidden(o, 5U).is_number() {
+    raise snap_err("Event timeStamp must be number")
+  }
+  let phase = rt.hidden(o, 6U)
+  if !phase.is_int() || phase.as_int() < 0 || phase.as_int() > 3 {
+    raise snap_err("Event eventPhase invalid")
+  }
+}
 fn check_no_cycles(
   addrs : Array[UInt32],
   next_of : (UInt32) -> UInt32 raise JsError,
@@ -3101,6 +3249,9 @@ pub fn SandboxSession::from_bytes(
   expected_namespaces? : Map[String, Array[(String, Int)]]? = None,
   bridge? : &JsHostBridge = NoopHostBridge::new(),
   expected_web_globals? : Bool? = None,
+  now_ms? : Double? = None,
+  seed? : UInt64? = None,
+  crypto_key? : Bytes? = None,
 ) -> SandboxSession raise JsError {
   // 1. Validate 12-byte header & IEEE CRC32 checksum
   if data.length() < 12 {
@@ -3116,9 +3267,10 @@ pub fn SandboxSession::from_bytes(
     raise snap_err("unsupported snapshot version")
   }
   let flags = data[5].to_int()
-  if (flags & 0xE0) != 0 || data[6] != b'\x00' || data[7] != b'\x00' {
+  if (flags & 0xC0) != 0 || data[6] != b'\x00' || data[7] != b'\x00' {
     raise snap_err("invalid header flags or reserved bytes")
   }
+  let has_crypto_state = (flags & SNAP_FLAG_CRYPTO_STATE) != 0
   let snap_web_globals = (flags & SNAP_FLAG_WEB_GLOBALS) != 0
   match expected_web_globals {
     Some(exp) =>
@@ -3212,6 +3364,20 @@ pub fn SandboxSession::from_bytes(
   if prng_state == 0UL {
     raise snap_err("invalid zero PRNG state")
   }
+  let restored_crypto_key : FixedArray[UInt] = if has_crypto_state {
+    let k : FixedArray[UInt] = FixedArray::make(8, 0U)
+    for i = 0; i < 8; i = i + 1 {
+      k[i] = snap_read_u32_le(dec.r)
+    }
+    k
+  } else {
+    derive_crypto_key_from_seed(prng_state)
+  }
+  let restored_crypto_counter = if has_crypto_state {
+    snap_read_uleb64(dec.r)
+  } else {
+    0UL
+  }
   let next_promise_id = dec.r.read_uleb().reinterpret_as_int()
   if next_promise_id < 1 {
     raise snap_err("invalid next_promise_id")
@@ -3253,7 +3419,7 @@ pub fn SandboxSession::from_bytes(
   }
   let logs : Array[String] = Array(capacity=log_count)
   for _i = 0; _i < log_count; _i = _i + 1 {
-    let line = dec.str_at(dec.read_sid())
+    let line = dec.internal_str_at(dec.read_sid())
     if line.length() > MAX_LOG_LINE_LEN {
       raise snap_err("log line exceeds maximum length")
     }
@@ -3266,19 +3432,26 @@ pub fn SandboxSession::from_bytes(
   }
   let unhandled_rejections : Array[String] = Array(capacity=unh_count)
   for _i = 0; _i < unh_count; _i = _i + 1 {
-    let msg = dec.str_at(dec.read_sid())
+    let msg = dec.internal_str_at(dec.read_sid())
     if msg.length() > MAX_UNHANDLED_MSG_LEN {
       raise snap_err("unhandled rejection message exceeds maximum length")
     }
     dec.charge(msg.length().to_uint64() * 2UL + 16UL)
     unhandled_rejections.push(msg)
   }
-  let terminal_text = if is_completed || is_failed {
-    let t = dec.str_at(dec.read_sid())
-    dec.charge(t.length().to_uint64() * 2UL)
-    t
-  } else {
-    ""
+  let mut terminal_text = ""
+  let mut terminal_value = JsValue::Undefined
+  if is_completed {
+    let t = dec.internal_str_at(dec.read_sid())
+    dec.charge(t.length().to_uint64())
+    terminal_value = match parse_wire_json(t, limits) {
+      Ok(v) => v
+      Err(msg) => raise snap_err("invalid completed value wire JSON: \{msg}")
+    }
+  } else if is_failed {
+    let t = dec.internal_str_at(dec.read_sid())
+    dec.charge(t.length().to_uint64())
+    terminal_text = t
   }
 
   // Construct fresh SandboxSession with identical baseline & namespaces
@@ -3289,8 +3462,31 @@ pub fn SandboxSession::from_bytes(
     web_globals=snap_web_globals,
   )
   let rt = session.rt
-  rt.now_ms_val = clock_ms
+  rt.init_now_ms(clock_ms)
   rt.random = prng_state
+  for i = 0; i < 8; i = i + 1 {
+    rt.crypto_key[i] = restored_crypto_key[i]
+  }
+  rt.crypto_counter = restored_crypto_counter
+  match now_ms {
+    Some(ms) =>
+      if ms.is_finite() {
+        rt.set_now_ms(ms)
+      } else {
+        raise snap_err("non-finite restore now_ms")
+      }
+    None => ()
+  }
+  match seed {
+    Some(s) => rt.set_random_seed(s)
+    None => ()
+  }
+  match crypto_key {
+    Some(k) => {
+      let _ = rt.set_crypto_key(k)
+    }
+    None => ()
+  }
   session.state.next_promise_id = next_promise_id
   for l in logs {
     rt.logs.push(l)
@@ -3307,6 +3503,7 @@ pub fn SandboxSession::from_bytes(
   } else {
     Suspended
   }
+  session.state.terminal_value = terminal_value
   session.state.terminal_text = terminal_text
 
   // Build baseline address & kind arrays for this fresh session
@@ -3359,7 +3556,7 @@ pub fn SandboxSession::from_bytes(
   if pending_cnt > limits.max_pending_promises {
     raise snap_err("pending calls exceed max_pending_promises")
   }
-  let pending_dec : Array[(Int, String, String, String, DecVal)] = Array(
+  let pending_dec : Array[(Int, String, String, Array[JsValue], DecVal)] = Array(
     capacity=pending_cnt,
   )
   let seen_pids : Set[Int] = Set([])
@@ -3379,23 +3576,18 @@ pub fn SandboxSession::from_bytes(
       raise snap_err("pending call references undeclared host method")
     }
     let aj_sid = dec.read_sid()
-    let aj = dec.str_at(aj_sid)
+    let aj = dec.internal_str_at(aj_sid)
     dec.charge(
-      (ns.length() + nm.length() + aj.length()).to_uint64() * 2UL + 32UL,
+      (ns.length() + nm.length()).to_uint64() * 2UL +
+      aj.length().to_uint64() +
+      32UL,
     )
-    if !aj.has_prefix("[") {
-      raise snap_err("pending call args_json must be a JSON array")
-    }
-    let valid_json = try {
-      json_validate_with_depth(dec.str_raw[aj_sid][:], rt.max_value_depth())
-    } catch {
-      JsonBad(_) => false
-    }
-    if !valid_json {
-      raise snap_err("pending call args_json is invalid JSON")
+    let args = match parse_wire_args_json(aj, limits) {
+      Ok(items) => items
+      Err(msg) => raise snap_err("pending call args wire JSON invalid: \{msg}")
     }
     let pv = dec.read_val()
-    pending_dec.push((pid, ns, nm, aj, pv))
+    pending_dec.push((pid, ns, nm, args, pv))
   }
   let async_res_dec : DecVal? = if has_async_result {
     Some(dec.read_val())
@@ -4308,7 +4500,7 @@ pub fn SandboxSession::from_bytes(
       promise_id: pd.0,
       ns: pd.1,
       name: pd.2,
-      args_json: pd.3,
+      args: pd.3,
     })
   }
   match async_res_dec {

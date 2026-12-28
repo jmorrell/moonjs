@@ -39,6 +39,13 @@ pub(all) enum JsValue {
   Array(Array[JsValue])
   Object(Map[String, JsValue])
   Bytes(Bytes)
+  TypedArray(String, Bytes)
+  Date(Double)
+  RegExp(String, String)
+  Map(Array[(JsValue, JsValue)])
+  Set(Array[JsValue])
+  Error(String, String)
+  DomException(String, String)
 }
 
 ///|

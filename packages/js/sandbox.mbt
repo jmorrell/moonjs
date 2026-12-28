@@ -136,11 +136,18 @@ pub fn Runtime::to_js_value(self : Runtime, v : Value) -> JsValue raise Throw {
 }
 
 ///|
+fn Runtime::to_js_value_eval(self : Runtime, v : Value) -> JsValue raise Throw {
+  let budget = self.new_marshal_budget()
+  self.to_js_value_depth(v, 0, budget, strict=false)
+}
+
+///|
 fn Runtime::to_js_value_depth(
   self : Runtime,
   v : Value,
   depth : Int,
   budget : MarshalBudget,
+  strict? : Bool = true,
 ) -> JsValue raise Throw {
   self.check_value_depth(depth)
   if v.is_undefined() {
@@ -226,7 +233,29 @@ fn Runtime::to_js_value_depth(
       self.charge_marshal(budget, 0UL)
       return JsValue::Bytes(Bytes::make(0, b'\x00'))
     }
-    if cls == CLASS_TYPED_ARRAY && self.hidden(obj, 3U).ix() == 1U {
+    if cls == CLASS_TYPED_ARRAY {
+      let kind = self.hidden(obj, 3U).ix()
+      let kname = typed_names[u32i(kind)]
+      match self.view_span(obj) {
+        Some(span) => {
+          self.check_array_len(span.bytes)
+          self.charge_marshal(budget, span.bytes * 2UL)
+          let buf = self.buffers[u32i(span.index)]
+          let off = span.off.to_int()
+          let len = span.bytes.to_int()
+          let out = FixedArray::make(len, b'\x00')
+          for i = 0; i < len; i = i + 1 {
+            out[i] = buf[off + i]
+          }
+          return JsValue::TypedArray(kname, Bytes::from_array(out))
+        }
+        None => {
+          self.charge_marshal(budget, 0UL)
+          return JsValue::TypedArray(kname, Bytes::make(0, b'\x00'))
+        }
+      }
+    }
+    if cls == CLASS_DATA_VIEW {
       match self.view_span(obj) {
         Some(span) => {
           self.check_array_len(span.bytes)
@@ -245,6 +274,125 @@ fn Runtime::to_js_value_depth(
           return JsValue::Bytes(Bytes::make(0, b'\x00'))
         }
       }
+    }
+    if cls == CLASS_DATE {
+      self.charge_marshal(budget, 0UL)
+      return JsValue::Date(self.hidden(obj, 0U).as_num())
+    }
+    if cls == CLASS_REGEXP {
+      let pat = self.hidden(obj, 0U)
+      let flg = self.hidden(obj, 1U)
+      let ps = if pat.is_string() {
+        self.check_string_len(self.str_len(pat).to_uint64(), true)
+        self.to_mbt_string(pat)
+      } else {
+        ""
+      }
+      let fs = if flg.is_string() {
+        self.check_string_len(self.str_len(flg).to_uint64(), true)
+        self.to_mbt_string(flg)
+      } else {
+        ""
+      }
+      self.charge_marshal(budget, escaped_wire_bytes(ps) + escaped_wire_bytes(fs))
+      return JsValue::RegExp(ps, fs)
+    }
+    if cls == CLASS_MAP {
+      let sz = self.ordered_size(obj)
+      self.check_array_len(sz.to_uint64())
+      if u32i(sz) > budget.max_nodes - budget.nodes {
+        raise self.range_error("Marshaled value exceeds sandbox limit")
+      }
+      self.charge_marshal(budget, 0UL)
+      let snap = self.new_array([])
+      return self.with_root(snap, (sroot) => {
+        let cur = OrderedCursor::new()
+        let mut count = 0U
+        while true {
+          let at = self.ordered_next(self.rooted(root), cur)
+          if at == 0U {
+            break
+          }
+          self.array_push(self.rooted(sroot), self.val(at))
+          self.array_push(self.rooted(sroot), self.val(at + 1U))
+          count = count + 1U
+          if (count & 255U) == 0U {
+            self.poll_work(32UL)
+          }
+        }
+        let n = u32i(self.array_len(self.rooted(sroot).ix())) / 2
+        let out : Array[(JsValue, JsValue)] = Array(capacity=n)
+        for i = 0; i < n; i = i + 1 {
+          let kv = self.get(self.rooted(sroot), Key::index(i2u32(i * 2)))
+          let vv = self.get(self.rooted(sroot), Key::index(i2u32(i * 2 + 1)))
+          let jk = self.to_js_value_depth(kv, depth + 1, budget)
+          let jv = self.to_js_value_depth(vv, depth + 1, budget)
+          out.push((jk, jv))
+        }
+        JsValue::Map(out)
+      })
+    }
+    if cls == CLASS_SET {
+      let sz = self.ordered_size(obj)
+      self.check_array_len(sz.to_uint64())
+      if u32i(sz) > budget.max_nodes - budget.nodes {
+        raise self.range_error("Marshaled value exceeds sandbox limit")
+      }
+      self.charge_marshal(budget, 0UL)
+      let snap = self.new_array([])
+      return self.with_root(snap, (sroot) => {
+        let cur = OrderedCursor::new()
+        let mut count = 0U
+        while true {
+          let at = self.ordered_next(self.rooted(root), cur)
+          if at == 0U {
+            break
+          }
+          self.array_push(self.rooted(sroot), self.val(at))
+          count = count + 1U
+          if (count & 255U) == 0U {
+            self.poll_work(32UL)
+          }
+        }
+        let n = u32i(self.array_len(self.rooted(sroot).ix()))
+        let out : Array[JsValue] = Array(capacity=n)
+        for i = 0; i < n; i = i + 1 {
+          let iv = self.get(self.rooted(sroot), Key::index(i2u32(i)))
+          out.push(self.to_js_value_depth(iv, depth + 1, budget))
+        }
+        JsValue::Set(out)
+      })
+    }
+    if cls == CLASS_ERROR {
+      let nv = self.stack_data(obj, sym_name)
+      let mv = self.stack_data(obj, sym_message)
+      let ns = if nv.is_string() {
+        self.check_string_len(self.str_len(nv).to_uint64(), true)
+        self.to_mbt_string(nv)
+      } else {
+        "Error"
+      }
+      let ms = if mv.is_string() {
+        self.check_string_len(self.str_len(mv).to_uint64(), true)
+        self.to_mbt_string(mv)
+      } else {
+        ""
+      }
+      self.charge_marshal(budget, escaped_wire_bytes(ns) + escaped_wire_bytes(ms))
+      if self.is_dom_exception(obj) {
+        return JsValue::DomException(ns, ms)
+      }
+      return JsValue::Error(ns, ms)
+    }
+    if cls == CLASS_STATE || cls == CLASS_WEAK_MAP || cls == CLASS_WEAK_REF {
+      raise self.clone_error()
+    }
+    if cls == CLASS_PROMISE || cls == CLASS_GENERATOR || self.is_callable(obj) {
+      if !strict && depth == 0 {
+        self.charge_marshal(budget, 0UL)
+        return JsValue::Undefined
+      }
+      raise self.clone_error()
     }
     self.charge_marshal(budget, 0UL)
     let map : Map[String, JsValue] = Map([])
@@ -377,6 +525,115 @@ fn Runtime::from_js_value_depth(
       }
       ab
     }
+    TypedArray(kind_name, bs) => {
+      let kind_idx = match wire_typed_array_kind(kind_name) {
+        Some(k) => k
+        None => raise self.type_error("Unknown TypedArray type: \{kind_name}")
+      }
+      let width = typed_widths[kind_idx]
+      let blen = bs.length().to_uint64()
+      if blen % width != 0UL {
+        raise self.range_error("Misaligned TypedArray byte length")
+      }
+      let count = blen / width
+      self.check_array_len(blen)
+      self.check_array_len(count)
+      self.charge_marshal(budget, blen)
+      let ku = i2u32(kind_idx)
+      let ta = self.typed_alloc(self.proto(P_INT8_ARRAY + ku), ku, count)
+      let bidx = self.hidden(self.hidden(ta, 0U), 0U).as_int()
+      let dst = self.buffers[bidx]
+      for i = 0; i < bs.length(); i = i + 1 {
+        dst[i] = bs[i]
+      }
+      ta
+    }
+    Date(ms) => {
+      self.charge_marshal(budget, 0UL)
+      let d = self.new_object_with(self.proto(P_DATE), CLASS_DATE, 1U)
+      self.set_hidden(d, 0U, Value::num(@date.clip(ms)))
+      d
+    }
+    RegExp(src, flg) => {
+      self.check_string_len(src.length().to_uint64(), true)
+      self.check_string_len(flg.length().to_uint64(), true)
+      self.charge_marshal(budget, (src.length() + flg.length()).to_uint64() * 2UL)
+      let pv = self.str(src)
+      self.with_root(pv, (proot) => {
+        let fv = self.str(flg)
+        self.with_root(fv, (froot) => {
+          self.rx_create(
+            self.proto(P_REGEXP),
+            self.rooted(proot),
+            self.rooted(froot),
+            true,
+          )
+        })
+      })
+    }
+    Map(entries) => {
+      self.check_array_len(entries.length().to_uint64())
+      self.charge_marshal(budget, 0UL)
+      let m = self.ordered_new(self.proto(P_MAP), CLASS_MAP)
+      self.with_root(m, (mroot) => {
+        for i = 0; i < entries.length(); i = i + 1 {
+          let (ek, ev) = entries[i]
+          let kv = self.from_js_value_depth(ek, depth + 1, budget)
+          self.with_root(kv, (kroot) => {
+            let vv = self.from_js_value_depth(ev, depth + 1, budget)
+            self.with_root(vv, (vroot) => {
+              self.ordered_insert(
+                self.rooted(mroot),
+                collection_key(self.rooted(kroot)),
+                self.rooted(vroot),
+              )
+            })
+          })
+        }
+        self.rooted(mroot)
+      })
+    }
+    Set(items) => {
+      self.check_array_len(items.length().to_uint64())
+      self.charge_marshal(budget, 0UL)
+      let s = self.ordered_new(self.proto(P_SET), CLASS_SET)
+      self.with_root(s, (sroot) => {
+        for i = 0; i < items.length(); i = i + 1 {
+          let iv = self.from_js_value_depth(items[i], depth + 1, budget)
+          self.with_root(iv, (iroot) => {
+            let ck = collection_key(self.rooted(iroot))
+            self.ordered_insert(self.rooted(sroot), ck, ck)
+          })
+        }
+        self.rooted(sroot)
+      })
+    }
+    Error(name, msg) => {
+      self.check_string_len(name.length().to_uint64(), true)
+      self.check_string_len(msg.length().to_uint64(), true)
+      self.charge_marshal(budget, (name.length() + msg.length()).to_uint64() * 2UL)
+      match name {
+        "TypeError" => self.new_error(P_TYPE_ERROR, msg)
+        "RangeError" => self.new_error(P_RANGE_ERROR, msg)
+        "SyntaxError" => self.new_error(P_SYNTAX_ERROR, msg)
+        "ReferenceError" => self.new_error(P_REFERENCE_ERROR, msg)
+        "EvalError" => self.new_error(P_EVAL_ERROR, msg)
+        "URIError" => self.new_error(P_URI_ERROR, msg)
+        "Error" => self.new_error(P_ERROR, msg)
+        _ => {
+          let e = self.new_error(P_ERROR, msg)
+          let nv = self.str(name)
+          self.define_flags(e, sym_name, nv, HIDDEN)
+          e
+        }
+      }
+    }
+    DomException(name, msg) => {
+      self.check_string_len(name.length().to_uint64(), true)
+      self.check_string_len(msg.length().to_uint64(), true)
+      self.charge_marshal(budget, (name.length() + msg.length()).to_uint64() * 2UL)
+      self.named_dom_error(name, msg)
+    }
   }
 }
 
@@ -418,6 +675,25 @@ fn host_fn_dispatch(
 }
 
 ///|
+fn Runtime::alloc_host_fn_id(self : Runtime, host_name : String) -> Int {
+  if self.host_mod == NIL {
+    self.host_mod = self.add_mod({ f: host_fn_dispatch })
+  }
+  // Reuse existing host_name slot on redefinition and stay within 16-bit native dispatch ID.
+  for i = 0; i < self.host_fn_names.length(); i = i + 1 {
+    if self.host_fn_names[i] == host_name {
+      return i
+    }
+  }
+  if self.host_fn_names.length() >= 65535 {
+    return -1
+  }
+  let id_idx = self.host_fn_names.length()
+  self.host_fn_names.push(host_name)
+  id_idx
+}
+
+///|
 /// Register a capability-clean host function on `globalThis`.
 /// Calls to `globalThis[global_name]` are forwarded to `JsHostBridge::call_host(host_name, args)`.
 pub fn Runtime::define_host_function(
@@ -426,27 +702,53 @@ pub fn Runtime::define_host_function(
   host_name? : String = global_name,
   arity? : Int = 0,
 ) -> Unit {
-  if self.host_mod == NIL {
-    self.host_mod = self.add_mod({ f: host_fn_dispatch })
-  }
-  // Reuse existing host_name slot on redefinition and stay within 16-bit native dispatch ID.
-  let mut id_idx = -1
-  for i = 0; i < self.host_fn_names.length(); i = i + 1 {
-    if self.host_fn_names[i] == host_name {
-      id_idx = i
-      break
-    }
-  }
+  let id_idx = self.alloc_host_fn_id(host_name)
   if id_idx < 0 {
-    if self.host_fn_names.length() >= 65535 {
-      return
-    }
-    id_idx = self.host_fn_names.length()
-    self.host_fn_names.push(host_name)
+    return
   }
   let fn_arity = if arity < 0 { 0U } else { i2u32(arity) }
   let f = self.new_native(self.host_mod, i2u32(id_idx), global_name, fn_arity)
   self.define_global(global_name, f)
+}
+
+///|
+/// Register a capability-clean host function on `globalThis[ns_name][fn_name]`.
+pub fn Runtime::define_host_namespace_function(
+  self : Runtime,
+  ns_name : String,
+  fn_name : String,
+  host_name? : String = "\{ns_name}.\{fn_name}",
+  arity? : Int = 0,
+) -> Unit {
+  let id_idx = self.alloc_host_fn_id(host_name)
+  if id_idx < 0 {
+    return
+  }
+  let g = self.global()
+  let ns_key = self.key(ns_name)
+  let ns_obj = match self.ordinary_get_own(g.ix(), ns_key) {
+    Some(d) =>
+      if d.value.is_object() {
+        d.value
+      } else {
+        let o = self.new_object()
+        self.define_flags(g, ns_key, o, PLAIN)
+        o
+      }
+    None => {
+      let o = self.new_object()
+      self.define_flags(g, ns_key, o, PLAIN)
+      o
+    }
+  }
+  let r = self.root(ns_obj)
+  let fn_arity = if arity < 0 { 0U } else { i2u32(arity) }
+  let f = self.new_native(self.host_mod, i2u32(id_idx), fn_name, fn_arity)
+  let fr = self.root(f)
+  let fk = self.key(fn_name)
+  self.define_flags(self.rooted(r), fk, self.rooted(fr), PLAIN)
+  self.unroot(fr)
+  self.unroot(r)
 }
 
 ///|
@@ -811,7 +1113,7 @@ pub fn Runtime::eval(
   source : String,
   name? : String = "<eval>",
 ) -> JsValue raise JsError {
-  self.eval_rooted(source, name, (cur) => self.to_js_value(cur))
+  self.eval_rooted(source, name, (cur) => self.to_js_value_eval(cur))
 }
 
 ///|
@@ -940,7 +1242,7 @@ pub fn Runtime::run_compiled(
     let v = self.eval_compiled(script)
     let out = self.with_root(v, (root) => {
       self.run_jobs()
-      self.to_js_value(self.rooted(root))
+      self.to_js_value_eval(self.rooted(root))
     })
     self.run_jobs()
     out

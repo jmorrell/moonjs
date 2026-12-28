@@ -87,15 +87,7 @@ fn Runtime::math_call(
   }
   if id == 35U {
     // Deterministic capability-clean xorshift64* PRNG (portable across wasm-gc & native).
-    let mut x = self.random
-    if x == 0UL {
-      x = 0x9E37_79B9_7F4A_7C15UL
-    }
-    x = x ^ (x >> 12)
-    x = x ^ (x << 25)
-    x = x ^ (x >> 27)
-    self.random = x
-    let out = x * 0x2545_F491_4F6C_DD1DUL
+    let out = self.next_random_u64()
     return (out >> 11).to_double() / 9007199254740992.0
   }
   if id == 32U {

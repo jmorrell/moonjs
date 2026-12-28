@@ -14,6 +14,8 @@ pub fn sandbox_create(Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32, In
 
 pub fn sandbox_define_host_fn(Int32, String, String, Int32) -> Unit
 
+pub fn sandbox_define_host_ns_fn(Int32, String, String, String, Int32) -> Unit
+
 pub fn sandbox_destroy(Int32) -> Unit
 
 pub fn sandbox_eval(Int32, String, String) -> String
@@ -21,6 +23,8 @@ pub fn sandbox_eval(Int32, String, String) -> String
 pub fn sandbox_eval_async_finish(Int32) -> String
 
 pub fn sandbox_eval_async_start(Int32, String, String) -> String
+
+pub fn sandbox_init_now_ms(Int32, Double) -> Unit
 
 pub fn sandbox_live_count() -> Int32
 
@@ -32,9 +36,13 @@ pub fn sandbox_reset_budget(Int32) -> Unit
 
 pub fn sandbox_resolve_pending(Int32, Int32, String) -> String
 
+pub fn sandbox_set_crypto_key_b64(Int32, String) -> Unit
+
 pub fn sandbox_set_global_json(Int32, String, String) -> String
 
 pub fn sandbox_set_now_ms(Int32, Double) -> Unit
+
+pub fn sandbox_set_random_seed(Int32, Int32, Int32) -> Unit
 
 pub fn sandbox_take_unhandled(Int32) -> String
 

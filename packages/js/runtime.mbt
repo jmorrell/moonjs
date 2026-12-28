@@ -591,8 +591,12 @@ struct Runtime {
   symbol_set : Set[UInt64]
   joining : Array[Value]
   mut random : UInt64
+  crypto_key : FixedArray[UInt]
+  mut crypto_counter : UInt64
   mut date_zone : @date.Zone
   mut now_ms_val : Double
+  mut perf_origin_ms : Double
+  mut perf_last_now : Double
   mut clock_fn : (() -> Double)?
 }
 
@@ -921,8 +925,27 @@ pub fn Runtime::set_now_ms(self : Runtime, ms : Double) -> Unit {
 }
 
 ///|
+/// Initialize both the VM's deterministic `Date.now()` clock and `performance.timeOrigin`
+/// at realm start (resetting `performance.now()` to `0`).
+pub fn Runtime::init_now_ms(self : Runtime, ms : Double) -> Unit {
+  self.now_ms_val = ms
+  self.perf_origin_ms = ms
+  self.perf_last_now = 0.0
+}
+
+///|
 pub fn Runtime::now_ms(self : Runtime) -> Double {
   self.now_ms_val
+}
+
+///|
+/// Deterministic monotonic milliseconds elapsed since `performance.timeOrigin`.
+fn Runtime::perf_now(self : Runtime) -> Double {
+  let raw = self.date_now() - self.perf_origin_ms
+  if raw.is_finite() && raw > self.perf_last_now {
+    self.perf_last_now = raw
+  }
+  self.perf_last_now
 }
 
 ///|
@@ -933,9 +956,127 @@ pub fn Runtime::set_clock(self : Runtime, clock : (() -> Double)?) -> Unit {
 }
 
 ///|
-/// Set the deterministic xorshift64* PRNG seed used by `Math.random()`.
+fn splitmix64_next(state : Ref[UInt64]) -> UInt64 {
+  state.val = state.val + 0x9E37_79B9_7F4A_7C15UL
+  let mut z = state.val
+  z = (z ^ (z >> 30)) * 0xBF58_476D_1CE4_E5B9UL
+  z = (z ^ (z >> 27)) * 0x94D0_49BB_1331_11EBUL
+  z ^ (z >> 31)
+}
+
+///|
+fn derive_crypto_key_from_seed(seed : UInt64) -> FixedArray[UInt] {
+  let st : Ref[UInt64] = { val: seed ^ 0xD1B5_4A32_D192_ED03UL }
+  let key : FixedArray[UInt] = FixedArray::make(8, 0U)
+  for i = 0; i < 4; i = i + 1 {
+    let w = splitmix64_next(st)
+    key[i * 2] = (w & 0xFFFF_FFFFUL).to_uint()
+    key[i * 2 + 1] = ((w >> 32) & 0xFFFF_FFFFUL).to_uint()
+  }
+  key
+}
+
+///|
+fn rotl32(x : UInt, n : Int) -> UInt {
+  (x << n) | (x >> (32 - n))
+}
+
+///|
+fn chacha_qr(s : FixedArray[UInt], a : Int, b : Int, c : Int, d : Int) -> Unit {
+  s[a] = s[a] + s[b]
+  s[d] = rotl32(s[d] ^ s[a], 16)
+  s[c] = s[c] + s[d]
+  s[b] = rotl32(s[b] ^ s[c], 12)
+  s[a] = s[a] + s[b]
+  s[d] = rotl32(s[d] ^ s[a], 8)
+  s[c] = s[c] + s[d]
+  s[b] = rotl32(s[b] ^ s[c], 7)
+}
+
+///|
+/// Set the deterministic PRNG seed for `Math.random()` and deterministically
+/// derive an independent 256-bit ChaCha20 key for `crypto.*`.
 pub fn Runtime::set_random_seed(self : Runtime, seed : UInt64) -> Unit {
-  self.random = if seed == 0UL { 0x9E37_79B9_7F4A_7C15UL } else { seed }
+  let eff = if seed == 0UL { 0x9E37_79B9_7F4A_7C15UL } else { seed }
+  self.random = eff
+  let derived = derive_crypto_key_from_seed(eff)
+  for i = 0; i < 8; i = i + 1 {
+    self.crypto_key[i] = derived[i]
+  }
+  self.crypto_counter = 0UL
+}
+
+///|
+/// Seed the independent 256-bit ChaCha20 CSPRNG backing `crypto.getRandomValues`
+/// and `crypto.randomUUID` directly from 32 bytes of host cryptographic entropy.
+pub fn Runtime::set_crypto_key(self : Runtime, key : Bytes) -> Bool {
+  if key.length() != 32 {
+    return false
+  }
+  for i = 0; i < 8; i = i + 1 {
+    let base = i * 4
+    self.crypto_key[i] = key[base].to_uint() |
+      (key[base + 1].to_uint() << 8) |
+      (key[base + 2].to_uint() << 16) |
+      (key[base + 3].to_uint() << 24)
+  }
+  self.crypto_counter = 0UL
+  true
+}
+
+///|
+/// Generate the next 64-byte ChaCha20 keystream block (RFC 8439, 20 rounds).
+fn Runtime::crypto_next_block(self : Runtime) -> FixedArray[Byte] {
+  let init : FixedArray[UInt] = FixedArray::make(16, 0U)
+  init[0] = 0x6170_7865U
+  init[1] = 0x3320_646EU
+  init[2] = 0x7962_2D32U
+  init[3] = 0x6B20_6574U
+  for i = 0; i < 8; i = i + 1 {
+    init[4 + i] = self.crypto_key[i]
+  }
+  init[12] = (self.crypto_counter & 0xFFFF_FFFFUL).to_uint()
+  init[13] = ((self.crypto_counter >> 32) & 0xFFFF_FFFFUL).to_uint()
+  init[14] = 0U
+  init[15] = 0U
+  self.crypto_counter = self.crypto_counter + 1UL
+  let st : FixedArray[UInt] = FixedArray::make(16, 0U)
+  for i = 0; i < 16; i = i + 1 {
+    st[i] = init[i]
+  }
+  for _r = 0; _r < 10; _r = _r + 1 {
+    chacha_qr(st, 0, 4, 8, 12)
+    chacha_qr(st, 1, 5, 9, 13)
+    chacha_qr(st, 2, 6, 10, 14)
+    chacha_qr(st, 3, 7, 11, 15)
+    chacha_qr(st, 0, 5, 10, 15)
+    chacha_qr(st, 1, 6, 11, 12)
+    chacha_qr(st, 2, 7, 8, 13)
+    chacha_qr(st, 3, 4, 9, 14)
+  }
+  let out : FixedArray[Byte] = FixedArray::make(64, b'\x00')
+  for i = 0; i < 16; i = i + 1 {
+    let w = st[i] + init[i]
+    out[i * 4] = (w & 0xFFU).to_byte()
+    out[i * 4 + 1] = ((w >> 8) & 0xFFU).to_byte()
+    out[i * 4 + 2] = ((w >> 16) & 0xFFU).to_byte()
+    out[i * 4 + 3] = ((w >> 24) & 0xFFU).to_byte()
+  }
+  out
+}
+
+///|
+/// Advance the VM's xorshift64* PRNG (used exclusively by `Math.random()`).
+fn Runtime::next_random_u64(self : Runtime) -> UInt64 {
+  let mut x = self.random
+  if x == 0UL {
+    x = 0x9E37_79B9_7F4A_7C15UL
+  }
+  x = x ^ (x >> 12)
+  x = x ^ (x << 25)
+  x = x ^ (x >> 27)
+  self.random = x
+  x * 0x2545_F491_4F6C_DD1DUL
 }
 
 ///|

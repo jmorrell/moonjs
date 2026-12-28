@@ -4,7 +4,8 @@
 ///|
 fn fmt_res(r : @moonjs.SandboxStepResult) -> String {
   match r {
-    @moonjs.SandboxStepResult::Completed(v, _, _) => "Completed(\{v})"
+    @moonjs.SandboxStepResult::Completed(v, _, _) =>
+      "Completed(\{@moonjs.js_value_to_wire_json(v)})"
     @moonjs.SandboxStepResult::Suspended(cs, _, _) =>
       "Suspended(\{cs.length()})"
     @moonjs.SandboxStepResult::Failed(e, _, _) => "Failed(\{e})"
@@ -29,7 +30,7 @@ test "mjsn: simple approval pause -> serialize -> restore -> complete + compact 
       assert_eq(calls.length(), 1)
       assert_eq(calls[0].ns, "tools")
       assert_eq(calls[0].name, "approve")
-      assert_eq(calls[0].args_json, "[\"deploy\"]")
+      assert_eq(calls[0].args, [@moonjs.JsValue::String("deploy")])
       assert_eq(logs.length(), 0)
       assert_eq(unh.length(), 0)
       calls[0].promise_id
@@ -54,10 +55,10 @@ test "mjsn: simple approval pause -> serialize -> restore -> complete + compact 
     @moonjs.JsError(message~, ..) => fail("from_bytes failed: \{message}")
   }
   assert_eq(s2.pending_calls().length(), 1)
-  let r2 = s2.step([@moonjs.HostCallResolution::ok(pid, "true")])
+  let r2 = s2.step([@moonjs.HostCallResolution::ok(pid, @moonjs.JsValue::Bool(true))])
   match r2 {
     @moonjs.SandboxStepResult::Completed(val, logs, unh) => {
-      assert_eq(val, "\"shipped\"")
+      assert_eq(val, @moonjs.JsValue::String("shipped"))
       assert_eq(logs.length(), 0)
       assert_eq(unh.length(), 0)
     }
@@ -66,10 +67,10 @@ test "mjsn: simple approval pause -> serialize -> restore -> complete + compact 
 
   // Also restore the EXACT same snapshot again and branch to false ("cancelled")!
   let s3 = @moonjs.SandboxSession::from_bytes(snap)
-  let r3 = s3.step([@moonjs.HostCallResolution::ok(pid, "false")])
+  let r3 = s3.step([@moonjs.HostCallResolution::ok(pid, @moonjs.JsValue::Bool(false))])
   match r3 {
     @moonjs.SandboxStepResult::Completed(val, _, _) =>
-      assert_eq(val, "\"cancelled\"")
+      assert_eq(val, @moonjs.JsValue::String("cancelled"))
     other => fail("expected Completed(cancelled), got \{fmt_res(other)}")
   }
 }
@@ -127,16 +128,22 @@ test "mjsn: concurrent Promise.all across two pause/restore rounds with closures
 
   let s2 = @moonjs.SandboxSession::from_bytes(snap1)
   let r2 = s2.step([
-    @moonjs.HostCallResolution::ok(pid_issues, "[{\"id\":101},{\"id\":202}]"),
-    @moonjs.HostCallResolution::ok(pid_approve, "true"),
+    @moonjs.HostCallResolution::ok(
+      pid_issues,
+      @moonjs.JsValue::Array([
+        @moonjs.JsValue::Object(Map([("id", @moonjs.JsValue::Number(101.0))])),
+        @moonjs.JsValue::Object(Map([("id", @moonjs.JsValue::Number(202.0))])),
+      ]),
+    ),
+    @moonjs.HostCallResolution::ok(pid_approve, @moonjs.JsValue::Bool(true)),
   ])
   let (pid_c1, pid_c2) = match r2 {
     @moonjs.SandboxStepResult::Suspended(calls, logs, _) => {
       assert_eq(calls.length(), 2)
       assert_eq(calls[0].ns, "github")
       assert_eq(calls[0].name, "comments")
-      assert_eq(calls[0].args_json, "[101]")
-      assert_eq(calls[1].args_json, "[202]")
+      assert_eq(calls[0].args, [@moonjs.JsValue::Number(101.0)])
+      assert_eq(calls[1].args, [@moonjs.JsValue::Number(202.0)])
       assert_eq(logs, ["phase 1", "phase 2 2"])
       (calls[0].promise_id, calls[1].promise_id)
     }
@@ -150,20 +157,30 @@ test "mjsn: concurrent Promise.all across two pause/restore rounds with closures
 
   let s3 = @moonjs.SandboxSession::from_bytes(snap2)
   let r3 = s3.step([
-    @moonjs.HostCallResolution::ok(pid_c1, "[\"a\",\"b\"]"),
-    @moonjs.HostCallResolution::ok(pid_c2, "[\"x\"]"),
+    @moonjs.HostCallResolution::ok(
+      pid_c1,
+      @moonjs.JsValue::Array([
+        @moonjs.JsValue::String("a"),
+        @moonjs.JsValue::String("b"),
+      ]),
+    ),
+    @moonjs.HostCallResolution::ok(
+      pid_c2,
+      @moonjs.JsValue::Array([@moonjs.JsValue::String("x")]),
+    ),
   ])
   match r3 {
     @moonjs.SandboxStepResult::Completed(val, logs, unh) => {
       assert_eq(logs, ["phase 1", "phase 2 2"])
       assert_eq(unh.length(), 0)
-      assert_true(val.contains("\"cleaned\":2"))
-      assert_true(val.contains("\"visits\":2"))
-      assert_true(val.contains("\"cyclicOk\":true"))
-      assert_true(val.contains("\"mapOk\":true"))
-      assert_true(val.contains("\"setOk\":true"))
-      assert_true(val.contains("\"id\":101"))
-      assert_true(val.contains("\"id\":202"))
+      let w = @moonjs.js_value_to_wire_json(val)
+      assert_true(w.contains("\"cleaned\":2"))
+      assert_true(w.contains("\"visits\":2"))
+      assert_true(w.contains("\"cyclicOk\":true"))
+      assert_true(w.contains("\"mapOk\":true"))
+      assert_true(w.contains("\"setOk\":true"))
+      assert_true(w.contains("\"id\":101"))
+      assert_true(w.contains("\"id\":202"))
     }
     other => fail("expected Completed, got \{fmt_res(other)}")
   }
@@ -195,7 +212,7 @@ test "mjsn: rejected host call caught by guest try/catch/finally across snapshot
   let s2 = @moonjs.SandboxSession::from_bytes(snap)
   match s2.step([@moonjs.HostCallResolution::err(pid, "upstream-503")]) {
     @moonjs.SandboxStepResult::Completed(val, _, unh) => {
-      assert_eq(val, "\"recovered:upstream-503:false\"")
+      assert_eq(val, @moonjs.JsValue::String("recovered:upstream-503:false"))
       assert_eq(unh.length(), 0)
     }
     other => fail("expected Completed, got \{fmt_res(other)}")
@@ -245,9 +262,9 @@ test "mjsn: unhandledRejections tracking, 100-entry cap, and preservation across
   s1.dispose()
 
   let s2 = @moonjs.SandboxSession::from_bytes(snap)
-  match s2.step([@moonjs.HostCallResolution::ok(pid, "true")]) {
+  match s2.step([@moonjs.HostCallResolution::ok(pid, @moonjs.JsValue::Bool(true))]) {
     @moonjs.SandboxStepResult::Completed(val, _, unh) => {
-      assert_eq(val, "\"ok\"")
+      assert_eq(val, @moonjs.JsValue::String("ok"))
       assert_eq(unh.length(), 2)
       assert_true(unh[0].contains("TypeError: before-pause"))
       assert_true(unh[1].contains("RangeError: after-resume"))
@@ -282,7 +299,7 @@ test "mjsn: deterministic replay (Date.now & Math.random) identical across pause
     @moonjs.SandboxStepResult::Suspended(calls, _, _) => calls[0].promise_id
     other => fail("expected Suspended a, got \{fmt_res(other)}")
   }
-  let expected = match sa.step([@moonjs.HostCallResolution::ok(pid_a, "true")]) {
+  let expected = match sa.step([@moonjs.HostCallResolution::ok(pid_a, @moonjs.JsValue::Bool(true))]) {
     @moonjs.SandboxStepResult::Completed(v, _, _) => v
     other => fail("expected Completed a, got \{fmt_res(other)}")
   }
@@ -307,12 +324,12 @@ test "mjsn: deterministic replay (Date.now & Math.random) identical across pause
   } catch {
     @moonjs.JsError(message~, ..) => fail("det from_bytes: \{message}")
   }
-  let actual = match sc.step([@moonjs.HostCallResolution::ok(pid_b, "true")]) {
+  let actual = match sc.step([@moonjs.HostCallResolution::ok(pid_b, @moonjs.JsValue::Bool(true))]) {
     @moonjs.SandboxStepResult::Completed(v, _, _) => v
     other => fail("expected Completed c, got \{fmt_res(other)}")
   }
   assert_eq(actual, expected)
-  assert_true(actual.contains("1700123456789"))
+  assert_true(@moonjs.js_value_to_wire_json(actual).contains("1700123456789"))
 }
 
 ///|
@@ -417,12 +434,12 @@ test "mjsn: all rich JS types (RegExp, Date, Error, BigInt, Symbol, TypedArray, 
   } catch {
     @moonjs.JsError(message~, ..) => fail("snap1 from_bytes: \{message}")
   }
-  let pid2 = match s2.step([@moonjs.HostCallResolution::ok(pid1, "true")]) {
+  let pid2 = match s2.step([@moonjs.HostCallResolution::ok(pid1, @moonjs.JsValue::Bool(true))]) {
     @moonjs.SandboxStepResult::Suspended(calls, _, _) => {
       assert_eq(calls.length(), 1)
       assert_eq(calls[0].ns, "tools")
       assert_eq(calls[0].name, "echo")
-      assert_eq(calls[0].args_json, "[\"after-restore\"]")
+      assert_eq(calls[0].args, [@moonjs.JsValue::String("after-restore")])
       calls[0].promise_id
     }
     other => fail("expected Suspended #2 (echo), got \{fmt_res(other)}")
@@ -439,28 +456,29 @@ test "mjsn: all rich JS types (RegExp, Date, Error, BigInt, Symbol, TypedArray, 
   } catch {
     @moonjs.JsError(message~, ..) => fail("snap2 from_bytes: \{message}")
   }
-  match s3.step([@moonjs.HostCallResolution::ok(pid2, "\"echo-back\"")]) {
+  match s3.step([@moonjs.HostCallResolution::ok(pid2, @moonjs.JsValue::String("echo-back"))]) {
     @moonjs.SandboxStepResult::Completed(val, _, unh) => {
       assert_eq(unh.length(), 0)
-      assert_true(val.contains("\"proto\":\"proto-survived\""))
-      assert_true(val.contains("\"glob\":99"))
-      assert_true(val.contains("\"big\":\"123456789012345678901234567848\""))
-      assert_true(val.contains("\"symKey\":\"shared.key\""))
-      assert_true(val.contains("\"symSame\":true"))
-      assert_true(val.contains("\"dateMs\":1700000000123"))
-      assert_true(val.contains("\"rxMatch\":\"2\""))
-      assert_true(val.contains("\"errMsg\":\"TypeError:saved-err\""))
-      assert_true(val.contains("\"sparseOk\":true"))
-      assert_true(val.contains("\"acc\":14"))
-      assert_true(val.contains("\"frozen\":true"))
-      assert_true(val.contains("\"bytes\":[170,85,170,true]"))
-      assert_true(val.contains("\"weakOk\":true"))
-      assert_true(val.contains("\"proxAns\":42"))
-      assert_true(val.contains("\"bound\":15"))
-      assert_true(val.contains("\"echoed\":\"echo-back\""))
-      assert_true(val.contains("\"priv\":\"classified\""))
-      assert_true(val.contains("\"genVals\":[10,11,12,true]"))
-      assert_true(val.contains("\"toolsFrozen\":true"))
+      let w = @moonjs.js_value_to_wire_json(val)
+      assert_true(w.contains("\"proto\":\"proto-survived\""))
+      assert_true(w.contains("\"glob\":99"))
+      assert_true(w.contains("\"big\":\"123456789012345678901234567848\""))
+      assert_true(w.contains("\"symKey\":\"shared.key\""))
+      assert_true(w.contains("\"symSame\":true"))
+      assert_true(w.contains("\"dateMs\":1700000000123"))
+      assert_true(w.contains("\"rxMatch\":\"2\""))
+      assert_true(w.contains("\"errMsg\":\"TypeError:saved-err\""))
+      assert_true(w.contains("\"sparseOk\":true"))
+      assert_true(w.contains("\"acc\":14"))
+      assert_true(w.contains("\"frozen\":true"))
+      assert_true(w.contains("\"bytes\":[170,85,170,true]"))
+      assert_true(w.contains("\"weakOk\":true"))
+      assert_true(w.contains("\"proxAns\":42"))
+      assert_true(w.contains("\"bound\":15"))
+      assert_true(w.contains("\"echoed\":\"echo-back\""))
+      assert_true(w.contains("\"priv\":\"classified\""))
+      assert_true(w.contains("\"genVals\":[10,11,12,true]"))
+      assert_true(w.contains("\"toolsFrozen\":true"))
     }
     other => fail("expected Completed, got \{fmt_res(other)}")
   }
@@ -482,7 +500,7 @@ test "mjsn: max_steps stops infinite loop after snapshot restore" {
     max_steps: 5_000UL,
   }
   let s2 = @moonjs.SandboxSession::from_bytes(snap, limits=tight)
-  match s2.step([@moonjs.HostCallResolution::ok(pid, "true")]) {
+  match s2.step([@moonjs.HostCallResolution::ok(pid, @moonjs.JsValue::Bool(true))]) {
     @moonjs.SandboxStepResult::Failed(err, _, _) =>
       assert_true(err.contains("step limit"))
     other => fail("expected Failed(step limit), got \{fmt_res(other)}")
@@ -728,7 +746,7 @@ test "mjsn: async generator, dynamic Function, GC pressure before snapshot, and 
   let pid1 = match s1.start(code) {
     @moonjs.SandboxStepResult::Suspended(calls, _, _) => {
       assert_eq(calls.length(), 1)
-      assert_eq(calls[0].args_json, "[\"one\"]")
+      assert_eq(calls[0].args, [@moonjs.JsValue::String("one")])
       calls[0].promise_id
     }
     other => fail("expected Suspended #1, got \{fmt_res(other)}")
@@ -737,10 +755,10 @@ test "mjsn: async generator, dynamic Function, GC pressure before snapshot, and 
   s1.dispose()
 
   let s2 = @moonjs.SandboxSession::from_bytes(snap1)
-  let pid2 = match s2.step([@moonjs.HostCallResolution::ok(pid1, "\"A\"")]) {
+  let pid2 = match s2.step([@moonjs.HostCallResolution::ok(pid1, @moonjs.JsValue::String("A"))]) {
     @moonjs.SandboxStepResult::Suspended(calls, _, _) => {
       assert_eq(calls.length(), 1)
-      assert_eq(calls[0].args_json, "[\"two\"]")
+      assert_eq(calls[0].args, [@moonjs.JsValue::String("two")])
       calls[0].promise_id
     }
     other => fail("expected Suspended #2, got \{fmt_res(other)}")
@@ -749,13 +767,14 @@ test "mjsn: async generator, dynamic Function, GC pressure before snapshot, and 
   s2.dispose()
 
   let s3 = @moonjs.SandboxSession::from_bytes(snap2)
-  match s3.step([@moonjs.HostCallResolution::ok(pid2, "\"B\"")]) {
+  match s3.step([@moonjs.HostCallResolution::ok(pid2, @moonjs.JsValue::String("B"))]) {
     @moonjs.SandboxStepResult::Completed(val, _, unh) => {
       assert_eq(unh.length(), 0)
-      assert_true(val.contains("\"v1\":\"A:1\""))
-      assert_true(val.contains("\"v2\":\"B:2\""))
-      assert_true(val.contains("\"dynVal\":42"))
-      assert_true(val.contains("\"maxDeleted\":true"))
+      let w = @moonjs.js_value_to_wire_json(val)
+      assert_true(w.contains("\"v1\":\"A:1\""))
+      assert_true(w.contains("\"v2\":\"B:2\""))
+      assert_true(w.contains("\"dynVal\":42"))
+      assert_true(w.contains("\"maxDeleted\":true"))
     }
     other => fail("expected Completed, got \{fmt_res(other)}")
   }
@@ -787,12 +806,19 @@ test "mjsn-opus: for..in + await, break/continue through finally await, WeakRef,
     cur_sess.dispose()
     cur_sess = @moonjs.SandboxSession::from_bytes(snap)
     cur_res = cur_sess.step(
-      [@moonjs.HostCallResolution::ok(pid, "\"ok\{step_i}\"")],
+      [@moonjs.HostCallResolution::ok(pid, @moonjs.JsValue::String("ok\{step_i}"))],
     )
   }
   match cur_res {
     @moonjs.SandboxStepResult::Completed(val, _, _) =>
-      assert_eq(val, "[\"a=ok0\",\"b=ok1\",\"c=ok2\"]")
+      assert_eq(
+        val,
+        @moonjs.JsValue::Array([
+          @moonjs.JsValue::String("a=ok0"),
+          @moonjs.JsValue::String("b=ok1"),
+          @moonjs.JsValue::String("c=ok2"),
+        ]),
+      )
     other => fail("expected Completed for..in, got \{fmt_res(other)}")
   }
   cur_sess.dispose()
@@ -821,16 +847,25 @@ test "mjsn-opus: for..in + await, break/continue through finally await, WeakRef,
   s_fin1.dispose()
   let s_fin2 = @moonjs.SandboxSession::from_bytes(snap_f1)
   let pid_f2 = match
-    s_fin2.step([@moonjs.HostCallResolution::ok(pid_f1, "\"F0\"")]) {
+    s_fin2.step([@moonjs.HostCallResolution::ok(pid_f1, @moonjs.JsValue::String("F0"))]) {
     @moonjs.SandboxStepResult::Suspended(calls, _, _) => calls[0].promise_id
     other => fail("expected Suspended fin #2, got \{fmt_res(other)}")
   }
   let snap_f2 = s_fin2.to_bytes()
   s_fin2.dispose()
   let s_fin3 = @moonjs.SandboxSession::from_bytes(snap_f2)
-  match s_fin3.step([@moonjs.HostCallResolution::ok(pid_f2, "\"F1\"")]) {
+  match s_fin3.step([@moonjs.HostCallResolution::ok(pid_f2, @moonjs.JsValue::String("F1"))]) {
     @moonjs.SandboxStepResult::Completed(val, _, _) =>
-      assert_eq(val, "[\"body:0\",\"F0\",\"body:1\",\"F1\",\"after\"]")
+      assert_eq(
+        val,
+        @moonjs.JsValue::Array([
+          @moonjs.JsValue::String("body:0"),
+          @moonjs.JsValue::String("F0"),
+          @moonjs.JsValue::String("body:1"),
+          @moonjs.JsValue::String("F1"),
+          @moonjs.JsValue::String("after"),
+        ]),
+      )
     other => fail("expected Completed finally break/continue, got \{fmt_res(other)}")
   }
   s_fin3.dispose()
@@ -870,11 +905,12 @@ test "mjsn-opus: for..in + await, break/continue through finally await, WeakRef,
     snap_m,
     expected_namespaces=Some(test_namespaces()),
   )
-  match sm2.step([@moonjs.HostCallResolution::ok(pid_m, "true")]) {
+  match sm2.step([@moonjs.HostCallResolution::ok(pid_m, @moonjs.JsValue::Bool(true))]) {
     @moonjs.SandboxStepResult::Completed(val, _, _) => {
-      assert_true(val.contains("\"wrOk\":true"))
-      assert_true(val.contains("\"h0\":\"inherited-zero\""))
-      assert_true(val.contains("\"r\":true"))
+      let w = @moonjs.js_value_to_wire_json(val)
+      assert_true(w.contains("\"wrOk\":true"))
+      assert_true(w.contains("\"h0\":\"inherited-zero\""))
+      assert_true(w.contains("\"r\":true"))
     }
     other => fail("expected Completed misc, got \{fmt_res(other)}")
   }
@@ -1121,9 +1157,17 @@ test "fuzz-regression: MJSN signed u32 wraparound, async G_HEAD forgery, and str
   let imm_snap = s_imm.to_bytes()
   s_imm.dispose()
   let s_imm2 = @moonjs.SandboxSession::from_bytes(imm_snap)
-  match s_imm2.step([@moonjs.HostCallResolution::ok(pid_imm, "true")]) {
+  match s_imm2.step([@moonjs.HostCallResolution::ok(pid_imm, @moonjs.JsValue::Bool(true))]) {
     @moonjs.SandboxStepResult::Completed(val, _, _) =>
-      assert_eq(val, "[true,true,30,\"ok\"]")
+      assert_eq(
+        val,
+        @moonjs.JsValue::Array([
+          @moonjs.JsValue::Bool(true),
+          @moonjs.JsValue::Bool(true),
+          @moonjs.JsValue::Number(30.0),
+          @moonjs.JsValue::String("ok"),
+        ]),
+      )
     other => fail("expected Completed imm, got \{fmt_res(other)}")
   }
   s_imm2.dispose()

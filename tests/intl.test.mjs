@@ -1,12 +1,12 @@
 #!/usr/bin/env node
-// Dedicated tests for default `intl: true` across ALL 3 API surfaces:
-// 1. `Runtime.make` (Code Mode)
+// Dedicated tests for default `intl: true` across ALL unified API surfaces:
+// 1. `Sandbox.run` (Code Mode)
 // 2. `Sandbox.start` / `Sandbox.fromBytes` (Resumable MJSN v1)
-// 3. `engine.createSandbox` (Classic MoonSandbox)
-// Plus `timeZone`, custom `intlProvider`, and `intl: false` opt-out.
+// 3. `Sandbox.create` / `engine.create` (Reusable multi-turn LiveSandbox)
+// Plus `intl: { timeZone, provider }` and `intl: false` opt-out.
 
 import assert from "node:assert/strict";
-import { createEngine, Runtime, Sandbox } from "../dist/index.js";
+import { Engine, Sandbox } from "../dist/index.js";
 
 let passed = 0;
 let failed = 0;
@@ -23,7 +23,7 @@ async function test(name, fn) {
   }
 }
 
-console.log("=== MoonJS Default Intl Tests (All 3 Surfaces) ===");
+console.log("=== MoonJS Default Intl Tests (Unified Sandbox / Engine API) ===");
 
 const INTL_CHECK_EXPR = `({
   eur: new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" }).format(1234.5),
@@ -45,12 +45,12 @@ function assertIntlResult(r) {
   assert.equal(r.canon, "he");
 }
 
-await test("1. MoonSandbox (engine.createSandbox) has intl: true by default with UTC default TZ", async () => {
+await test("1. engine.create (LiveSandbox) has intl: true by default with UTC default TZ", async () => {
   const prevTz = process.env.TZ;
   process.env.TZ = "America/Los_Angeles";
   try {
-    const engine = await createEngine();
-    const sb = engine.createSandbox();
+    const engine = await Engine.create();
+    const sb = engine.create();
     try {
       const r = sb.eval(INTL_CHECK_EXPR).value;
       assertIntlResult(r);
@@ -70,14 +70,14 @@ await test("2. Resumable Sandbox.start + Sandbox.fromBytes have intl: true by de
     const tag = await tools.pause();
     const after = ${INTL_CHECK_EXPR};
     return { tag, before, after };
-  `, { namespaces: { tools: ["pause"] } });
+  `, { capabilities: { tools: ["pause"] } });
   assert.equal(s1.status, "suspended");
-  const pid = s1.pendingCalls[0].promiseId;
+  const id = s1.pendingCalls[0].id;
   const snap = s1.toBytes();
   s1.destroy();
 
   const s2 = await Sandbox.fromBytes(snap);
-  s2.step([{ promiseId: pid, ok: true, value: "resumed" }]);
+  s2.step([{ id, ok: true, value: "resumed" }]);
   assert.equal(s2.status, "completed");
   assert.equal(s2.value.tag, "resumed");
   assertIntlResult(s2.value.before);
@@ -85,16 +85,15 @@ await test("2. Resumable Sandbox.start + Sandbox.fromBytes have intl: true by de
   s2.destroy();
 });
 
-await test("3. Code Mode Runtime.make has intl: true by default", async () => {
-  const rt = Runtime.make();
-  const res = await rt.execute(`return ${INTL_CHECK_EXPR};`);
+await test("3. Code Mode Sandbox.run has intl: true by default", async () => {
+  const res = await Sandbox.run(`return ${INTL_CHECK_EXPR};`);
   assert.equal(res.ok, true);
   assertIntlResult(res.value);
 });
 
-await test("4. Custom timeZone and custom intlProvider across surfaces", async () => {
-  const engine = await createEngine();
-  const sbTz = engine.createSandbox({ timeZone: "Asia/Tokyo" });
+await test("4. Custom intl: { timeZone, provider } across surfaces", async () => {
+  const engine = await Engine.create();
+  const sbTz = engine.create({ intl: { timeZone: "Asia/Tokyo" } });
   try {
     const hr = sbTz.eval(
       `new Intl.DateTimeFormat("en-US", { hour: "2-digit", hour12: false }).format(new Date("2026-01-15T00:00:00Z"))`,
@@ -105,55 +104,47 @@ await test("4. Custom timeZone and custom intlProvider across surfaces", async (
   }
 
   const seenOps = [];
-  const rtCustom = Runtime.make({
-    intlProvider(op, locale, _optionsJson, value) {
-      seenOps.push(`${op}:${locale}:${value}`);
-      if (op === "NumberFormat.format") return `S:CUSTOM(${value})`;
-      return "";
-    },
-  });
-  const res = await rtCustom.execute(
+  const res = await Sandbox.run(
     `return new Intl.NumberFormat("en-US").format(123);`,
+    {
+      intl: {
+        provider(op, locale, _optionsJson, value) {
+          seenOps.push(`${op}:${locale}:${value}`);
+          if (op === "NumberFormat.format") return `S:CUSTOM(${value})`;
+          return "";
+        },
+      },
+    },
   );
   assert.equal(res.ok, true);
   assert.equal(res.value, "CUSTOM(123)");
   assert.ok(seenOps.some((s) => s.startsWith("NumberFormat.format:en-US:123")));
 });
 
-await test("5. intl: false opt-out cleanly disables host Intl bridge across all 3 surfaces", async () => {
-  let called = false;
-  const sentinelProvider = () => {
-    called = true;
-    return "S:SHOULD_NOT_RUN";
-  };
-
-  // Classic MoonSandbox
-  const engine = await createEngine();
-  const sb = engine.createSandbox({ intl: false, intlProvider: sentinelProvider });
+await test("5. intl: false opt-out cleanly disables host Intl bridge across all surfaces", async () => {
+  const engine = await Engine.create();
+  const sb = engine.create({ intl: false });
   try {
     const s = sb.eval(`new Intl.NumberFormat("en-US").format(42)`).value;
     assert.equal(typeof s, "string");
-    assert.notEqual(s, "SHOULD_NOT_RUN");
   } finally {
     sb.destroy();
   }
 
-  // Resumable Sandbox
   const sess = await Sandbox.start(
     `return new Intl.NumberFormat("en-US").format(42);`,
-    { intl: false, intlProvider: sentinelProvider },
+    { intl: false },
   );
   assert.equal(sess.status, "completed");
-  assert.notEqual(sess.value, "SHOULD_NOT_RUN");
+  assert.equal(typeof sess.value, "string");
   sess.destroy();
 
-  // Code Mode Runtime
-  const rt = Runtime.make({ intl: false, intlProvider: sentinelProvider });
-  const r = await rt.execute(`return new Intl.NumberFormat("en-US").format(42);`);
+  const r = await Sandbox.run(
+    `return new Intl.NumberFormat("en-US").format(42);`,
+    { intl: false },
+  );
   assert.equal(r.ok, true);
-  assert.notEqual(r.value, "SHOULD_NOT_RUN");
-
-  assert.equal(called, false, "intlProvider must never be invoked when intl: false");
+  assert.equal(typeof r.value, "string");
 });
 
 console.log(`\nResults: ${passed} passed, ${failed} failed`);

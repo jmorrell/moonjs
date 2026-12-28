@@ -29,10 +29,7 @@ fn clone_dispatch(
 
 ///|
 fn Runtime::clone_error(self : Runtime) -> Throw {
-  let err = self.new_error(P_ERROR, "Value could not be cloned")
-  let name = self.str("DataCloneError")
-  self.define_flags(err, sym_name, name, HIDDEN)
-  Throw(err)
+  Throw(self.named_dom_error("DataCloneError", "Value could not be cloned"))
 }
 
 ///|
@@ -159,16 +156,33 @@ fn Runtime::clone_value(
     let message = self.get(x, sym_message)
     let text = self.to_text(message)
     let name = self.get(x, sym_name)
-    let which = match self.to_text(name) {
-      "TypeError" => P_TYPE_ERROR
-      "RangeError" => P_RANGE_ERROR
-      "SyntaxError" => P_SYNTAX_ERROR
-      "ReferenceError" => P_REFERENCE_ERROR
-      "EvalError" => P_EVAL_ERROR
-      "URIError" => P_URI_ERROR
-      _ => P_ERROR
+    let name_s = self.to_text(name)
+    if self.web_globals &&
+      self.proto_of(x.ix()) == self.proto(P_DOM_EXCEPTION) {
+      self.named_dom_error(name_s, text)
+    } else {
+      let which = match name_s {
+        "TypeError" => P_TYPE_ERROR
+        "RangeError" => P_RANGE_ERROR
+        "SyntaxError" => P_SYNTAX_ERROR
+        "ReferenceError" => P_REFERENCE_ERROR
+        "EvalError" => P_EVAL_ERROR
+        "URIError" => P_URI_ERROR
+        _ => P_ERROR
+      }
+      self.new_error(which, text)
     }
-    self.new_error(which, text)
+  } else if self.web_globals && self.is_state(x, STATE_BLOB) {
+    let src_buf = self.hidden(x, 1U)
+    let ty = self.hidden(x, 2U)
+    let b = self.new_buffer(
+      self.proto(P_ARRAY_BUFFER),
+      self.buffer_size(src_buf),
+      val_undefined,
+      false,
+    )
+    self.copy_buffer(b, src_buf, 0UL)
+    self.new_state_object(self.proto(P_BLOB), STATE_BLOB, [b, ty])
   } else if cls == CLASS_ARRAY_BUFFER {
     if self.detached(x) {
       raise self.clone_error()

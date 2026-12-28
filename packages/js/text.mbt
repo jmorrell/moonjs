@@ -259,6 +259,9 @@ pub fn Runtime::to_mbt_string(
   if len == 0 {
     return ""
   }
+  if len >= 64 {
+    self.debit_work(len.to_uint64() / 16UL)
+  }
   if !c.wide {
     let sb = StringBuilder(capacity=len)
     let off = u32i(c.off)

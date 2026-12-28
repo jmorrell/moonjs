@@ -1,53 +1,15 @@
 // Universal entrypoint (`@jmorrell/moonjs`) for Node.js 22+, Bun, Deno, and Browsers.
-// Lazily loads & caches the bundled `moonjs.wasm` WasmGC module automatically,
-// while supporting custom `wasmModule` / `wasmBytes` / `engine`.
+// Lazily loads & caches the bundled `moonjs.wasm` WasmGC module automatically.
 
-import {
-  compileMoonJsWasm,
-  createBoundEntrypoint,
-  DEFAULT_LIMITS,
-  decodeWireValue,
-  encodeWireValue,
-  hostV8IntlCall,
-  MoonEngine,
-  MoonSandbox,
-  ResumableSandbox,
-  Runtime as RuntimeInstance,
-  SandboxError,
-} from "./core.js";
+import { createBoundEntrypoint } from "./core.js";
+import { SandboxError, type Engine as EngineInstance, type EngineConstructor, type SandboxAPI } from "./types.js";
+import { compileMoonJsWasm } from "./wire.js";
 
-export type {
-  BinaryInput,
-  CodeModeExecuteResult,
-  CodeModeRuntimeOptions,
-  DeterminismOptions,
-  EncodeBudgetLimits,
-  EvalResult,
-  HostCallResolution,
-  HostFn,
-  IntlProvider,
-  NamespaceSpec,
-  PendingHostCall,
-  ResumableRestoreOptions,
-  ResumableSandboxOptions,
-  SandboxAPI,
-  SandboxLimits,
-  SandboxOptions,
-} from "./core.js";
-
-export {
-  DEFAULT_LIMITS,
-  decodeWireValue,
-  encodeWireValue,
-  hostV8IntlCall,
-  MoonEngine,
-  MoonSandbox,
-  ResumableSandbox,
-  SandboxError,
-};
+export { hostV8IntlCall, type IntlProvider } from "./intl.js";
+export { decodeWireValue, encodeWireValue } from "./wire.js";
+export * from "./types.js";
 
 const WASM_URL = new URL("./moonjs.wasm", import.meta.url);
-
 let cachedModulePromise: Promise<WebAssembly.Module> | null = null;
 
 async function loadDefaultWasmModule(): Promise<WebAssembly.Module> {
@@ -56,8 +18,7 @@ async function loadDefaultWasmModule(): Promise<WebAssembly.Module> {
     const { readFile } = (await import(fsModuleName)) as {
       readFile: (path: URL) => Promise<Uint8Array>;
     };
-    const bytes = await readFile(WASM_URL);
-    return compileMoonJsWasm(bytes);
+    return compileMoonJsWasm(await readFile(WASM_URL));
   }
   const response = await fetch(WASM_URL);
   if (!response.ok) {
@@ -65,8 +26,7 @@ async function loadDefaultWasmModule(): Promise<WebAssembly.Module> {
       `Failed to fetch moonjs.wasm (${response.status} ${response.statusText})`,
     );
   }
-  const bytes = await response.arrayBuffer();
-  return compileMoonJsWasm(bytes);
+  return compileMoonJsWasm(await response.arrayBuffer());
 }
 
 function getDefaultModule(): Promise<WebAssembly.Module> {
@@ -81,7 +41,6 @@ function getDefaultModule(): Promise<WebAssembly.Module> {
 
 const bound = createBoundEntrypoint(getDefaultModule);
 
-export const createEngine = bound.createEngine;
-export const Sandbox = bound.Sandbox;
-export const Runtime = bound.Runtime;
-export type Runtime = RuntimeInstance;
+export const Sandbox: Readonly<SandboxAPI> = bound.Sandbox;
+export const Engine: EngineConstructor = bound.Engine;
+export type Engine = EngineInstance;

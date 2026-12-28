@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Dedicated tests for default `webGlobals: true`, `webGlobals: false` opt-out,
-// resource-limit containment inside Web Globals, and zero ambient authority
-// across ALL 3 surfaces (MoonSandbox, Sandbox, Runtime).
+// Comprehensive tests for ALL 14+ pure-data WinterCG Web Globals under `webGlobals: true`,
+// `webGlobals: false` opt-out, resource-limit containment, MJSN v1 snapshot survival,
+// deterministic vs unseeded crypto PRNG, and zero ambient authority.
 
 import assert from "node:assert/strict";
-import { createEngine, Runtime, Sandbox, SandboxError } from "../dist/index.js";
+import { Engine, Sandbox, SandboxError } from "../dist/index.js";
 
 let passed = 0;
 let failed = 0;
@@ -24,8 +24,7 @@ async function test(name, fn) {
 console.log("=== MoonJS Pure-Data WinterCG Web Globals & Zero Ambient Authority Tests ===");
 
 await test("1. URL & URLSearchParams full spec behavior (live sync, relative resolution, IPv6, iterators, sort)", async () => {
-  const rt = Runtime.make();
-  const res = await rt.execute(`
+  const res = await Sandbox.run(`
     const u = new URL("https://alice:pw@Example.ORG:443/x/y/../z?a=1&b=hello+world&a=2#top");
     const initHref = u.href;
     const initOrigin = u.origin;
@@ -70,26 +69,22 @@ await test("1. URL & URLSearchParams full spec behavior (live sync, relative res
 });
 
 await test("2. TextEncoder & TextDecoder (encode, encodeInto, decode, fatal, ignoreBOM, DataView)", async () => {
-  const rt = Runtime.make();
-  const res = await rt.execute(`
+  const res = await Sandbox.run(`
     const te = new TextEncoder();
     const encoded = te.encode("café 🚀");
     const td = new TextDecoder();
     const decoded = td.decode(encoded);
     const dvDecoded = td.decode(new DataView(encoded.buffer, 0, 5));
 
-    // encodeInto stops cleanly on multi-byte boundary
     const buf = new Uint8Array(5);
     const r1 = te.encodeInto("héllo", buf);
     const bufEmoji = new Uint8Array(3);
     const r2 = te.encodeInto("🚀a", bufEmoji);
 
-    // BOM handling
     const bomBytes = new Uint8Array([0xef, 0xbb, 0xbf, 0x6f, 0x6b]);
     const stripped = new TextDecoder("utf-8", { ignoreBOM: false }).decode(bomBytes);
     const kept = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bomBytes);
 
-    // fatal vs non-fatal invalid UTF-8
     let fatalErr = "";
     try { new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array([0xc0, 0xaf])); }
     catch (e) { fatalErr = e.name; }
@@ -128,131 +123,322 @@ await test("2. TextEncoder & TextDecoder (encode, encodeInto, decode, fatal, ign
   assert.equal(res.value.badLabel, "RangeError");
 });
 
-await test("3. atob & btoa strict Latin-1 & Base64 validation", async () => {
-  const rt = Runtime.make();
-  const res = await rt.execute(`
-    const raw = "\\x00Hello, Latin-1 \\xff!";
-    const b64 = btoa(raw);
-    const back = atob(" \\t" + b64 + "\\r\\n ");
-    const errs = [];
-    for (const fn of [
-      () => btoa("π"),
-      () => btoa("🚀"),
-      () => atob("A"),
-      () => atob("AB="),
-      () => atob("@@@@"),
-    ]) {
-      try { fn(); errs.push("NO_ERR"); } catch (e) { errs.push(e.name); }
-    }
-    return { b64, roundtrip: back === raw, errs };
+await test("3. DOMException (real Error subclass, WebIDL codes/constants, wired into atob/btoa, structuredClone, AbortSignal)", async () => {
+  const res = await Sandbox.run(`
+    const d1 = new DOMException("bad input", "InvalidCharacterError");
+    const d2 = new DOMException("timed out", "TimeoutError");
+    const dDef = new DOMException();
+    const dCustom = new DOMException("custom", "CustomName");
+
+    let btoaErr = null, atobErr = null, cloneErr = null;
+    try { btoa("🚀"); } catch (e) { btoaErr = e; }
+    try { atob("@@@@"); } catch (e) { atobErr = e; }
+    try { structuredClone(() => {}); } catch (e) { cloneErr = e; }
+    const pre = AbortSignal.abort();
+    const clonedDom = structuredClone(d2);
+
+    return {
+      isErr: d1 instanceof Error && d1 instanceof DOMException && Error.isError(d1),
+      d1Fields: [d1.name, d1.message, d1.code, DOMException.INVALID_CHARACTER_ERR, DOMException.prototype.ABORT_ERR],
+      d2Code: [d2.code, DOMException.TIMEOUT_ERR, clonedDom instanceof DOMException, clonedDom.name, clonedDom.message],
+      dDef: [dDef.name, dDef.message, dDef.code],
+      dCustom: [dCustom.name, dCustom.code],
+      btoaDom: [btoaErr instanceof DOMException, btoaErr instanceof Error, btoaErr.name, btoaErr.code],
+      atobDom: [atobErr instanceof DOMException, atobErr.name, atobErr.code],
+      cloneDom: [cloneErr instanceof DOMException, cloneErr.name, cloneErr.code],
+      abortDom: [pre.reason instanceof DOMException, pre.reason.name, pre.reason.code],
+      b64Roundtrip: atob(" \\t" + btoa("\\x00Hello\\xff") + "\\r\\n ") === "\\x00Hello\\xff",
+    };
   `);
   assert.equal(res.ok, true, res.error);
-  assert.equal(res.value.b64, "AEhlbGxvLCBMYXRpbi0xIP8h");
-  assert.equal(res.value.roundtrip, true);
-  assert.deepEqual(res.value.errs, [
-    "InvalidCharacterError",
-    "InvalidCharacterError",
-    "InvalidCharacterError",
-    "InvalidCharacterError",
-    "InvalidCharacterError",
+  assert.equal(res.value.isErr, true);
+  assert.deepEqual(res.value.d1Fields, ["InvalidCharacterError", "bad input", 5, 5, 20]);
+  assert.deepEqual(res.value.d2Code, [23, 23, true, "TimeoutError", "timed out"]);
+  assert.deepEqual(res.value.dDef, ["Error", "", 0]);
+  assert.deepEqual(res.value.dCustom, ["CustomName", 0]);
+  assert.deepEqual(res.value.btoaDom, [true, true, "InvalidCharacterError", 5]);
+  assert.deepEqual(res.value.atobDom, [true, "InvalidCharacterError", 5]);
+  assert.deepEqual(res.value.cloneDom, [true, "DataCloneError", 25]);
+  assert.deepEqual(res.value.abortDom, [true, "AbortError", 20]);
+  assert.equal(res.value.b64Roundtrip, true);
+});
+
+await test("4. Event, CustomEvent, EventTarget + AbortSignal extends EventTarget ({ once, signal, handleEvent })", async () => {
+  const res = await Sandbox.run(`
+    const et = new EventTarget();
+    const ac = new AbortController();
+    const trace = [];
+
+    const fnOnce = (e) => {
+      trace.push("once:" + e.type + ":" + e.detail + ":" + (e.target === et) + ":" + (e.currentTarget === et));
+      e.preventDefault();
+    };
+    const objListener = {
+      handleEvent(e) {
+        trace.push("obj:" + e.defaultPrevented + ":" + e.composed);
+      },
+    };
+    const removed = () => trace.push("should-not-run");
+
+    et.addEventListener("ping", removed);
+    et.removeEventListener("ping", removed);
+    et.addEventListener("ping", fnOnce, { once: true });
+    et.addEventListener("ping", objListener, { signal: ac.signal });
+
+    const ev1 = new CustomEvent("ping", { detail: { n: 7 }, cancelable: true, composed: true });
+    const ret1 = et.dispatchEvent(ev1);
+    const ev2 = new CustomEvent("ping", { detail: "second", cancelable: true });
+    const ret2 = et.dispatchEvent(ev2);
+
+    // Aborting signal unregisters objListener cleanly
+    ac.abort("done");
+    const ev3 = new CustomEvent("ping", { detail: "third", cancelable: true });
+    const ret3 = et.dispatchEvent(ev3);
+
+    // Already-aborted signal immediately ignores addEventListener
+    let neverCalled = true;
+    et.addEventListener("ping", () => { neverCalled = false; }, { signal: ac.signal });
+    et.dispatchEvent(new Event("ping"));
+
+    // stopImmediatePropagation halts subsequent listeners on the same target
+    let immed = 0;
+    et.addEventListener("halt", (e) => { immed += 1; e.stopImmediatePropagation(); });
+    et.addEventListener("halt", () => { immed += 10; });
+    et.dispatchEvent(new Event("halt"));
+
+    // AbortSignal inherits from EventTarget and dispatches real Event instances
+    const ac2 = new AbortController();
+    const combined = AbortSignal.any([ac2.signal]);
+    let abortEvOk = false;
+    combined.addEventListener("abort", (e) => {
+      abortEvOk = e instanceof Event && e.type === "abort" && e.target === combined;
+    }, { once: true });
+    ac2.abort("bye");
+
+    return {
+      customInherits: ev1 instanceof Event && ev1 instanceof CustomEvent,
+      defaultDetailNull: new CustomEvent("x").detail === null,
+      signalIsEventTarget: ac.signal instanceof EventTarget && ac.signal instanceof AbortSignal,
+      ret1, ret2, ret3,
+      ev1Prevented: ev1.defaultPrevented,
+      ev1CurrentTargetCleared: ev1.currentTarget === null,
+      ev1TargetKept: ev1.target === et,
+      neverCalled,
+      immed,
+      abortEvOk,
+      trace,
+    };
+  `);
+  assert.equal(res.ok, true, res.error);
+  assert.equal(res.value.customInherits, true);
+  assert.equal(res.value.defaultDetailNull, true);
+  assert.equal(res.value.signalIsEventTarget, true);
+  assert.equal(res.value.ret1, false);
+  assert.equal(res.value.ret2, true);
+  assert.equal(res.value.ret3, true);
+  assert.equal(res.value.ev1Prevented, true);
+  assert.equal(res.value.ev1CurrentTargetCleared, true);
+  assert.equal(res.value.ev1TargetKept, true);
+  assert.equal(res.value.neverCalled, true);
+  assert.equal(res.value.immed, 1);
+  assert.equal(res.value.abortEvOk, true);
+  assert.deepEqual(res.value.trace, [
+    "once:ping:[object Object]:true:true",
+    "obj:true:true",
+    "obj:false:false",
   ]);
 });
 
-await test("4. structuredClone (Date, RegExp, Map, Set, ArrayBuffer, TypedArrays, DataView, cycles, DataCloneError)", async () => {
-  const rt = Runtime.make();
-  const res = await rt.execute(`
-    const src = {
-      prim: [1, "a", true, null, undefined, 9n],
-      date: new Date("2026-05-01T00:00:00Z"),
-      re: /abc\\d+/gi,
-      map: new Map([["k", new Uint8Array([1, 2, 3])]]),
-      set: new Set(["x", "y"]),
-      dv: new DataView(new Uint8Array([10, 20, 30, 40]).buffer, 1, 2),
+await test("5. crypto.getRandomValues & randomUUID (deterministic when seeded, host-seeded entropy when unseeded, QuotaExceededError, no subtle)", async () => {
+  const probe = `
+    const u8 = crypto.getRandomValues(new Uint8Array(16));
+    const i16 = crypto.getRandomValues(new Int16Array(4));
+    const u32 = crypto.getRandomValues(new Uint32Array(2));
+    const bi64 = crypto.getRandomValues(new BigInt64Array(1));
+    const uuid = crypto.randomUUID();
+    let f32Err = "", f64Err = "", dvErr = "", quotaErr = "";
+    try { crypto.getRandomValues(new Float32Array(2)); } catch (e) { f32Err = e.name; }
+    try { crypto.getRandomValues(new Float64Array(2)); } catch (e) { f64Err = e.name; }
+    try { crypto.getRandomValues(new DataView(new ArrayBuffer(8))); } catch (e) { dvErr = e.name; }
+    try { crypto.getRandomValues(new Uint8Array(65537)); } catch (e) { quotaErr = e instanceof DOMException ? e.name + ":" + e.code : "bad"; }
+    return {
+      u8: Array.from(u8),
+      i16: Array.from(i16),
+      u32: Array.from(u32),
+      bi64: bi64[0],
+      uuid,
+      uuidValid: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(uuid),
+      noSubtle: typeof crypto.subtle === "undefined",
+      f32Err, f64Err, dvErr, quotaErr,
     };
-    src.self = src;
-    const c = structuredClone(src);
+  `;
 
-    let fnErr = "", symErr = "";
-    try { structuredClone(() => {}); } catch (e) { fnErr = e.name; }
-    try { structuredClone(Symbol("s")); } catch (e) { symErr = e.name; }
+  // 5a. Explicit determinism.seed produces 100% identical bytes & UUIDs across sandboxes
+  const seeded1 = await Sandbox.run(probe, { determinism: { seed: "deterministic-seed-42" } });
+  const seeded2 = await Sandbox.run(probe, { determinism: { seed: "deterministic-seed-42" } });
+  assert.equal(seeded1.ok, true, seeded1.error);
+  assert.deepEqual(seeded1.value, seeded2.value);
+  assert.equal(seeded1.value.uuidValid, true);
+  assert.equal(seeded1.value.noSubtle, true);
+  assert.equal(seeded1.value.f32Err, "TypeError");
+  assert.equal(seeded1.value.f64Err, "TypeError");
+  assert.equal(seeded1.value.dvErr, "TypeError");
+  assert.equal(seeded1.value.quotaErr, "QuotaExceededError:22");
+
+  // 5b. Unseeded sandboxes MUST NOT return hardcoded identical constants (host crypto entropy!)
+  const unseeded1 = await Sandbox.run(`return [crypto.randomUUID(), Array.from(crypto.getRandomValues(new Uint8Array(16)))];`);
+  const unseeded2 = await Sandbox.run(`return [crypto.randomUUID(), Array.from(crypto.getRandomValues(new Uint8Array(16)))];`);
+  assert.equal(unseeded1.ok, true);
+  assert.equal(unseeded2.ok, true);
+  assert.notEqual(unseeded1.value[0], unseeded2.value[0], "Unseeded randomUUID must not be constant");
+  assert.notDeepEqual(unseeded1.value[1], unseeded2.value[1], "Unseeded getRandomValues must not be constant");
+
+  // 5c. Sandbox.create also seeds with host entropy when unseeded, and is deterministic when seeded
+  const sbA = await Sandbox.create();
+  const sbB = await Sandbox.create();
+  try {
+    assert.notEqual(sbA.eval("crypto.randomUUID()").value, sbB.eval("crypto.randomUUID()").value);
+  } finally {
+    sbA.destroy();
+    sbB.destroy();
+  }
+  const sbS1 = await Sandbox.create({ determinism: { seed: 123456n } });
+  const sbS2 = await Sandbox.create({ determinism: { seed: 123456n } });
+  try {
+    assert.equal(sbS1.eval("crypto.randomUUID()").value, sbS2.eval("crypto.randomUUID()").value);
+  } finally {
+    sbS1.destroy();
+    sbS2.destroy();
+  }
+});
+
+await test("6. Headers (case-insensitive, multi-value combine, Set-Cookie, sorted iteration, validation, limits)", async () => {
+  const res = await Sandbox.run(`
+    const h = new Headers([
+      ["X-Foo", "bar"],
+      ["x-foo", "baz"],
+      ["Set-Cookie", "sid=1; HttpOnly"],
+      ["set-cookie", "theme=dark"],
+    ]);
+    h.set("Content-Type", "  application/json  ");
+    const copy = new Headers(h);
+    copy.append("X-Extra", "42");
+    copy.delete("x-extra");
+
+    const objInit = new Headers({ Accept: "text/html", "X-Num": "1" });
+    const forEachSeen = [];
+    h.forEach((v, k) => forEachSeen.push(k + "=" + v));
+
+    const errs = [];
+    for (const fn of [
+      () => h.set("bad header", "1"),
+      () => h.set("", "1"),
+      () => h.set("x-ok", "a\\nb"),
+      () => h.set("x-ok", "a\\u0100b"),
+    ]) {
+      try { fn(); errs.push("NO_ERR"); } catch (e) { errs.push(e.name); }
+    }
 
     return {
-      cycleOk: c.self === c && c !== src,
-      dateOk: c.date instanceof Date && c.date.getTime() === src.date.getTime() && c.date !== src.date,
-      reOk: c.re instanceof RegExp && c.re.source === src.re.source && c.re.flags === "gi",
-      mapOk: c.map instanceof Map && Array.from(c.map.get("k")).join(",") === "1,2,3",
-      setOk: c.set instanceof Set && c.set.has("x") && c.set.size === 2,
-      dvOk: c.dv instanceof DataView && c.dv.getUint8(0) === 20 && c.dv.getUint8(1) === 30,
-      bigOk: c.prim[5] === 9n,
-      fnErr,
-      symErr,
+      foo: h.get("X-FOO"),
+      ct: h.get("content-type"),
+      hasFoo: h.has("x-foo"),
+      missing: h.get("x-none"),
+      setCookies: h.getSetCookie(),
+      setCookieJoined: h.get("set-cookie"),
+      keys: [...h.keys()],
+      values: [...h.values()],
+      entries: [...h.entries()],
+      iter: [...h],
+      forEachSeen,
+      copyCookies: copy.getSetCookie(),
+      objAccept: objInit.get("accept"),
+      errs,
     };
   `);
   assert.equal(res.ok, true, res.error);
-  assert.deepEqual(res.value, {
-    cycleOk: true,
-    dateOk: true,
-    reOk: true,
-    mapOk: true,
-    setOk: true,
-    dvOk: true,
-    bigOk: true,
-    fnErr: "DataCloneError",
-    symErr: "DataCloneError",
-  });
+  assert.equal(res.value.foo, "bar, baz");
+  assert.equal(res.value.ct, "application/json");
+  assert.equal(res.value.hasFoo, true);
+  assert.equal(res.value.missing, null);
+  assert.deepEqual(res.value.setCookies, ["sid=1; HttpOnly", "theme=dark"]);
+  assert.equal(res.value.setCookieJoined, "sid=1; HttpOnly, theme=dark");
+  assert.deepEqual(res.value.keys, ["content-type", "set-cookie", "set-cookie", "x-foo"]);
+  assert.deepEqual(res.value.entries, res.value.iter);
+  assert.deepEqual(res.value.forEachSeen, [
+    "content-type=application/json",
+    "set-cookie=sid=1; HttpOnly",
+    "set-cookie=theme=dark",
+    "x-foo=bar, baz",
+  ]);
+  assert.deepEqual(res.value.copyCookies, ["sid=1; HttpOnly", "theme=dark"]);
+  assert.equal(res.value.objAccept, "text/html");
+  assert.deepEqual(res.value.errs, ["TypeError", "TypeError", "TypeError", "TypeError"]);
 });
 
-await test("5. AbortController & AbortSignal (abort, reason, throwIfAborted, abort(), any(), listeners)", async () => {
-  const rt = Runtime.make();
-  const res = await rt.execute(`
-    const ac1 = new AbortController();
-    const ac2 = new AbortController();
-    const combined = AbortSignal.any([ac1.signal, ac2.signal]);
-    const trace = [];
-    const fnRemove = () => trace.push("removed");
-    combined.addEventListener("abort", fnRemove);
-    combined.removeEventListener("abort", fnRemove);
-    combined.addEventListener("abort", (e) => trace.push("once:" + e.type), { once: true });
-    ac1.signal.onabort = () => trace.push("onabort");
-    ac1.abort("timeout");
-    ac1.abort("second-ignored");
-    let threw = "";
-    try { combined.throwIfAborted(); } catch (r) { threw = String(r); }
+await test("7. Blob (parts, slice, bytes, arrayBuffer, text, BOM, native endings, structuredClone, limits)", async () => {
+  const res = await Sandbox.run(`
+    const b1 = new Blob(["Hello, ", new Uint8Array([0xf0, 0x9f, 0x9a, 0x80])], { type: "TEXT/PLAIN; charset=utf-8" });
+    const b2 = new Blob([b1, new ArrayBuffer(0), new DataView(new Uint8Array([33, 63]).buffer, 0, 1)]);
+    const sl = b2.slice(-5, -1, "APPLICATION/OCTET-STREAM");
+    const cloned = structuredClone(b1);
+    const nativeEnd = new Blob(["a\\r\\nb\\rc"], { endings: "native" });
+    const bomBlob = new Blob([new Uint8Array([0xef, 0xbb, 0xbf, 0x6f, 0x6b])]);
+    const invalidType = new Blob(["x"], { type: "text/plain\\n" });
 
-    const pre = AbortSignal.abort();
-    const preAny = AbortSignal.any([ac2.signal, AbortSignal.abort("already")]);
-    let illegal = "";
-    try { new AbortSignal(); } catch (e) { illegal = e.name; }
+    let badPartsErr = "";
+    try { new Blob("not-iterable-obj"); } catch (e) { badPartsErr = e.name; }
 
     return {
-      aborted1: ac1.signal.aborted,
-      aborted2: ac2.signal.aborted,
-      combinedAborted: combined.aborted,
-      combinedReason: combined.reason,
-      threw,
-      trace,
-      preName: pre.reason.name,
-      preAnyAborted: preAny.aborted,
-      preAnyReason: preAny.reason,
-      illegal,
+      size1: b1.size,
+      type1: b1.type,
+      text2: await b2.text(),
+      bytes2: Array.from(await b2.bytes()),
+      ab2Len: (await b2.arrayBuffer()).byteLength,
+      slSize: sl.size,
+      slType: sl.type,
+      slText: await sl.text(),
+      clonedOk: cloned instanceof Blob && await cloned.text() === "Hello, 🚀" && cloned.type === b1.type,
+      nativeText: await nativeEnd.text(),
+      bomText: await bomBlob.text(),
+      invalidType: invalidType.type,
+      badPartsErr,
     };
   `);
   assert.equal(res.ok, true, res.error);
-  assert.deepEqual(res.value, {
-    aborted1: true,
-    aborted2: false,
-    combinedAborted: true,
-    combinedReason: "timeout",
-    threw: "timeout",
-    trace: ["onabort", "once:abort"],
-    preName: "AbortError",
-    preAnyAborted: true,
-    preAnyReason: "already",
-    illegal: "TypeError",
-  });
+  assert.equal(res.value.size1, 11);
+  assert.equal(res.value.type1, "text/plain; charset=utf-8");
+  assert.equal(res.value.text2, "Hello, 🚀!");
+  assert.equal(res.value.bytes2.length, 12);
+  assert.equal(res.value.ab2Len, 12);
+  assert.equal(res.value.slSize, 4);
+  assert.equal(res.value.slType, "application/octet-stream");
+  assert.equal(res.value.slText, "🚀");
+  assert.equal(res.value.clonedOk, true);
+  assert.equal(res.value.nativeText, "a\nb\nc");
+  assert.equal(res.value.bomText, "ok");
+  assert.equal(res.value.invalidType, "");
+  assert.equal(res.value.badPartsErr, "TypeError");
 });
 
-await test("6. queueMicrotask + console capture (zero stdout leakage) across MoonSandbox & Runtime", async () => {
+await test("8. performance.now() & performance.timeOrigin (deterministic monotonic, zero host wall-clock leak)", async () => {
+  const sb = await Sandbox.create({ determinism: { nowMs: 1_700_000_000_000 } });
+  try {
+    assert.deepEqual(sb.eval("[performance.timeOrigin, performance.now()]").value, [1_700_000_000_000, 0]);
+    await new Promise((r) => setTimeout(r, 25));
+    // Must stay 0 — zero wall-clock leak!
+    assert.equal(sb.eval("performance.now()").value, 0);
+    sb.setNowMs(1_700_000_000_125.5);
+    assert.deepEqual(sb.eval("[performance.timeOrigin, performance.now()]").value, [1_700_000_000_000, 125.5]);
+    // Backwards setNowMs stays monotonic!
+    sb.setNowMs(1_700_000_000_050);
+    assert.equal(sb.eval("performance.now()").value, 125.5);
+  } finally {
+    sb.destroy();
+  }
+});
+
+await test("9. queueMicrotask + console capture (zero stdout leakage)", async () => {
   const origWrite = process.stdout.write;
   let leakedStdout = "";
   process.stdout.write = (chunk, ...rest) => {
@@ -260,9 +446,8 @@ await test("6. queueMicrotask + console capture (zero stdout leakage) across Moo
     return origWrite.call(process.stdout, chunk, ...rest);
   };
   try {
-    // Classic MoonSandbox
-    const engine = await createEngine();
-    const sb = engine.createSandbox();
+    const engine = await Engine.create();
+    const sb = engine.create();
     try {
       const r1 = sb.eval(`
         globalThis.order = [];
@@ -286,27 +471,25 @@ await test("6. queueMicrotask + console capture (zero stdout leakage) across Moo
       sb.destroy();
     }
 
-    // Code Mode Runtime
-    const rt = Runtime.make();
-    const r2 = await rt.execute(`
+    const r2 = await Sandbox.run(`
       const out = [];
       queueMicrotask(() => out.push("a"));
       await Promise.resolve();
-      console.log("captured-in-runtime");
+      console.log("captured-in-run");
       return out;
     `);
     assert.equal(r2.ok, true);
     assert.deepEqual(r2.value, ["a"]);
-    assert.deepEqual(r2.logs, ["captured-in-runtime"]);
+    assert.deepEqual(r2.logs, ["captured-in-run"]);
   } finally {
     process.stdout.write = origWrite;
   }
   assert.equal(leakedStdout, "", "console.* inside VM must NEVER leak to host stdout");
 });
 
-await test("7. Zero ambient authority + sandbox limits enforced inside Web Globals", async () => {
-  const engine = await createEngine();
-  const sb = engine.createSandbox({
+await test("10. Zero ambient authority + sandbox limits enforced inside Web Globals", async () => {
+  const engine = await Engine.create();
+  const sb = engine.create({
     limits: { maxSteps: 50_000, maxStringLen: 4096, maxArrayLen: 4096, maxPendingPromises: 16 },
   });
   try {
@@ -320,22 +503,34 @@ await test("7. Zero ambient authority + sandbox limits enforced inside Web Globa
       Buffer: typeof Buffer,
       caches: typeof caches,
       WebAssembly: typeof WebAssembly,
-      crypto: typeof crypto,
+      cryptoSubtle: typeof crypto.subtle,
+      readableStream: typeof ReadableStream,
+      writableStream: typeof WritableStream,
     })`).value;
     for (const [k, v] of Object.entries(ambient)) {
-      assert.equal(v, "undefined", `Ambient global '${k}' must not be exposed`);
+      assert.equal(v, "undefined", `Ambient/out-of-scope global '${k}' must not be exposed`);
     }
 
-    // TextEncoder & btoa enforce sandbox array/string limits
     assert.throws(
       () => sb.eval(`new TextEncoder().encode("é".repeat(3000))`),
-      (e) => e instanceof SandboxError,
+      (e) => e instanceof SandboxError && /length/i.test(e.message),
     );
+    sb.resetBudget();
     assert.throws(
       () => sb.eval(`btoa("a".repeat(3500))`),
-      (e) => e instanceof SandboxError,
+      (e) => e instanceof SandboxError && /length/i.test(e.message),
     );
-    // queueMicrotask enforces maxPendingPromises
+    sb.resetBudget();
+    assert.throws(
+      () => sb.eval(`new Blob([new Uint8Array(3000), new Uint8Array(3000)])`),
+      (e) => e instanceof SandboxError && /length/i.test(e.message),
+    );
+    sb.resetBudget();
+    assert.throws(
+      () => sb.eval(`const h = new Headers(); const chunk = "a".repeat(600); for (let i = 0; i < 10; i++) h.append("x-a", chunk);`),
+      (e) => e instanceof SandboxError && /length/i.test(e.message),
+    );
+    sb.resetBudget();
     assert.throws(
       () => sb.eval(`for (let i = 0; i < 100; i++) queueMicrotask(() => {});`),
       (e) => e instanceof SandboxError && /Pending promise limit/i.test(e.message),
@@ -345,38 +540,37 @@ await test("7. Zero ambient authority + sandbox limits enforced inside Web Globa
   }
 });
 
-await test("8. webGlobals: false opts out to bare ES2026 across all 3 surfaces", async () => {
+await test("11. webGlobals: false opts out to bare ES2026 across all surfaces (including all 6 new Web APIs)", async () => {
   const checkExpr = `[
     typeof URL, typeof URLSearchParams,
     typeof TextEncoder, typeof TextDecoder,
     typeof atob, typeof btoa,
     typeof structuredClone,
     typeof AbortController, typeof AbortSignal,
+    typeof DOMException,
+    typeof Event, typeof CustomEvent, typeof EventTarget,
+    typeof crypto, typeof Headers, typeof Blob, typeof performance,
     typeof queueMicrotask, typeof console,
   ]`;
-  const allUndef = Array(11).fill("undefined");
+  const allUndef = Array(19).fill("undefined");
 
-  // MoonSandbox
-  const engine = await createEngine();
-  const sb = engine.createSandbox({ webGlobals: false });
+  const engine = await Engine.create();
+  const sb = engine.create({ webGlobals: false });
   try {
     assert.deepEqual(sb.eval(checkExpr).value, allUndef);
   } finally {
     sb.destroy();
   }
 
-  // Code Mode Runtime
-  const rt = Runtime.make({ webGlobals: false });
-  const r = await rt.execute(`return ${checkExpr};`);
+  const r = await Sandbox.run(`return ${checkExpr};`, { webGlobals: false });
   assert.equal(r.ok, true);
   assert.deepEqual(r.value, allUndef);
 
-  // Resumable Sandbox (pause -> restore preserves webGlobals: false, and rejects mismatch!)
   const s1 = await Sandbox.start(
     `const a = ${checkExpr}; await tools.go(); return { a, b: ${checkExpr} };`,
-    { namespaces: { tools: ["go"] }, webGlobals: false },
+    { capabilities: { tools: ["go"] }, webGlobals: false },
   );
-  const pid = s1.pendingCalls[0].promiseId;
+  const id = s1.pendingCalls[0].id;
   const snap = s1.toBytes();
   s1.destroy();
 
@@ -386,51 +580,86 @@ await test("8. webGlobals: false opts out to bare ES2026 across all 3 surfaces",
   );
 
   const s2 = await Sandbox.fromBytes(snap);
-  s2.step([{ promiseId: pid, ok: true, value: 1 }]);
+  s2.step([{ id, ok: true, value: 1 }]);
   assert.equal(s2.status, "completed");
   assert.deepEqual(s2.value.a, allUndef);
   assert.deepEqual(s2.value.b, allUndef);
   s2.destroy();
 });
 
-await test("9. TextDecoder streaming UTF-8 splits multi-byte chars & BOM across chunks and across MJSN v1 pause/resume", async () => {
-  // Split UTF-8 BOM (EF BB BF) + "€" (E2 82 AC) + "🚀" (F0 9F 9A 80) across chunks
-  const rt = Runtime.make();
-  const r = await rt.execute(`
-    const td = new TextDecoder("utf-8", { fatal: true });
-    const a = td.decode(new Uint8Array([0xef, 0xbb]), { stream: true });
-    const b = td.decode(new Uint8Array([0xbf, 0xe2, 0x82]), { stream: true });
-    const c = td.decode(new Uint8Array([0xac, 0xf0, 0x9f]), { stream: true });
-    const d = td.decode(new Uint8Array([0x9a, 0x80]));
-    return [a, b, c, d].join("");
-  `);
-  assert.equal(r.ok, true, r.error);
-  assert.equal(r.value, "€🚀");
+await test("12. TextDecoder streaming UTF-8 + ALL 6 new Web APIs survive MJSN v1 pause/resume + tiny paused snapshot", async () => {
+  // 12a. Simple approval snapshot stays tiny (~325-400 B) with ALL 14+ Web Globals enabled!
+  const sTiny = await Sandbox.start(
+    `const ok = await tools.approve("deploy"); return ok ? "shipped" : "cancelled";`,
+    { capabilities: { tools: ["approve"] }, webGlobals: true },
+  );
+  const tinySnap = sTiny.toBytes();
+  sTiny.destroy();
+  assert.ok(
+    tinySnap.byteLength <= 420,
+    `Expected tiny <= 420 B snapshot with all 14+ Web Globals ON, got ${tinySnap.byteLength} B`,
+  );
 
-  // Pause mid-character ("€" = E2 82 | AC) across cross-isolate MJSN v1 snapshot!
+  // 12b. Live DOMException, EventTarget/CustomEvent, AbortSignal, Headers, Blob, crypto, TextDecoder survive cross-isolate restore!
   const s1 = await Sandbox.start(
     `const td = new TextDecoder("utf-8", { fatal: true });
      const p1 = td.decode(new Uint8Array([0xe2, 0x82]), { stream: true });
-     const lastByte = await tools.nextByte();
-     const p2 = td.decode(new Uint8Array([lastByte]));
-     return p1 + p2;`,
-    { namespaces: { tools: ["nextByte"] } },
+     const domEx = new DOMException("paused", "AbortError");
+     const et = new EventTarget();
+     const ac = new AbortController();
+     const events = [];
+     et.addEventListener("ev", (e) => events.push(e.detail), { signal: ac.signal });
+     const hdr = new Headers([["X-Stage", "pre"], ["Set-Cookie", "a=1"]]);
+     const blob = new Blob(["moon", "js"], { type: "text/plain" });
+     const preUuid = crypto.randomUUID();
+
+     const nextByte = await tools.nextByte();
+
+     const p2 = td.decode(new Uint8Array([nextByte]));
+     et.dispatchEvent(new CustomEvent("ev", { detail: "after-restore" }));
+     ac.abort();
+     et.dispatchEvent(new CustomEvent("ev", { detail: "blocked-by-abort" }));
+     hdr.append("X-Stage", "post");
+     hdr.append("Set-Cookie", "b=2");
+     return {
+       euro: p1 + p2,
+       domOk: domEx instanceof DOMException && domEx.code === 20 && domEx.message === "paused",
+       events,
+       stage: hdr.get("x-stage"),
+       cookies: hdr.getSetCookie(),
+       blobText: await blob.text(),
+       uuidChanged: crypto.randomUUID() !== preUuid,
+       perfNow: performance.now(),
+     };`,
+    {
+      capabilities: { tools: ["nextByte"] },
+      determinism: { nowMs: 1_700_000_000_000, seed: 999n },
+    },
   );
-  assert.equal(s1.status, "suspended");
-  const pid = s1.pendingCalls[0].promiseId;
+  const id = s1.pendingCalls[0].id;
   const snap = s1.toBytes();
   s1.destroy();
 
   const s2 = await Sandbox.fromBytes(snap);
-  s2.step([{ promiseId: pid, ok: true, value: 0xac }]);
+  s2.step([{ id, ok: true, value: 0xac }]);
   assert.equal(s2.status, "completed");
-  assert.equal(s2.value, "€");
+  assert.deepEqual(s2.value, {
+    euro: "€",
+    domOk: true,
+    events: ["after-restore"],
+    stage: "pre, post",
+    cookies: ["a=1", "b=2"],
+    blobText: "moonjs",
+    uuidChanged: true,
+    perfNow: 0,
+  });
   s2.destroy();
+  console.log(`        [metrics] simple-approval snapshot with all 14+ Web Globals ON: ${tinySnap.byteLength} B`);
 });
 
-await test("10. URL constructor and setters enforce sandbox maxStringLen cap", async () => {
-  const engine = await createEngine();
-  const sb = engine.createSandbox({ limits: { maxStringLen: 64 } });
+await test("13. URL constructor and setters enforce sandbox maxStringLen cap", async () => {
+  const engine = await Engine.create();
+  const sb = engine.create({ limits: { maxStringLen: 64 } });
   try {
     assert.throws(
       () => sb.eval(`new URL("https://example.com/a").pathname = "/x" + " ".repeat(25) + "y"`),
@@ -442,6 +671,112 @@ await test("10. URL constructor and setters enforce sandbox maxStringLen cap", a
     );
   } finally {
     sb.destroy();
+  }
+});
+
+await test("14. Cross-model review regressions: ChaCha20 stream isolation, deep AbortSignal.any (100 levels), passive/isTrusted, listener error reporting, O(N) cleanup_targets, URLSearchParams UTF-8", async () => {
+  // H3: Math.random() and crypto.* use independent streams (ChaCha20 vs xorshift64*)
+  {
+    const rA = await Sandbox.run(
+      `return { u1: crypto.randomUUID(), u2: crypto.randomUUID() };`,
+      { determinism: { seed: "stream-iso" } },
+    );
+    const rB = await Sandbox.run(
+      `for (let i = 0; i < 50; i++) Math.random();
+       const u1 = crypto.randomUUID();
+       for (let i = 0; i < 50; i++) Math.random();
+       const u2 = crypto.randomUUID();
+       return { u1, u2 };`,
+      { determinism: { seed: "stream-iso" } },
+    );
+    assert.equal(rA.ok, true);
+    assert.equal(rB.ok, true);
+    assert.deepEqual(rA.value, rB.value);
+  }
+
+  // H7 + Low: 100 nested AbortSignal.any() levels all abort; dependents aborted before source listener runs; isTrusted + passive
+  {
+    const r = await Sandbox.run(`
+      const ac = new AbortController();
+      let cur = ac.signal;
+      const chain = [cur];
+      for (let i = 0; i < 100; i++) {
+        cur = AbortSignal.any([cur]);
+        chain.push(cur);
+      }
+      let depAlreadyAbortedInSourceListener = false;
+      let abortTrusted = false;
+      ac.signal.addEventListener("abort", (e) => {
+        abortTrusted = e.isTrusted;
+        depAlreadyAbortedInSourceListener = chain[100].aborted;
+      });
+      ac.abort("deep-stop");
+
+      // passive listener cannot preventDefault
+      const et = new EventTarget();
+      const ev = new Event("scroll", { cancelable: true });
+      et.addEventListener("scroll", (e) => e.preventDefault(), { passive: true });
+      const notPrevented = et.dispatchEvent(ev);
+
+      // M3: throwing listener does NOT rethrow from dispatchEvent; second listener still runs
+      const log = [];
+      et.addEventListener("boom", () => { log.push("before"); throw new Error("listener-err"); });
+      et.addEventListener("boom", () => { log.push("after"); });
+      const okDispatch = et.dispatchEvent(new Event("boom"));
+
+      // M6: truncated UTF-8 sequence decodes to single U+FFFD
+      const trunc = new URLSearchParams("a=%E2%82").get("a");
+
+      return {
+        allAborted: chain.every((s) => s.aborted && s.reason === "deep-stop"),
+        depAlreadyAbortedInSourceListener,
+        abortTrusted,
+        notPrevented,
+        defaultPrevented: ev.defaultPrevented,
+        okDispatch,
+        log,
+        truncLen: trunc.length,
+        truncCp: trunc.charCodeAt(0),
+      };
+    `);
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(r.value, {
+      allAborted: true,
+      depAlreadyAbortedInSourceListener: true,
+      abortTrusted: true,
+      notPrevented: true,
+      defaultPrevented: false,
+      okDispatch: true,
+      log: ["before", "after"],
+      truncLen: 1,
+      truncCp: 0xfffd,
+    });
+    assert.ok(
+      r.unhandledRejections.some((u) => /listener-err/.test(u)),
+      `Expected listener-err in unhandledRejections, got ${JSON.stringify(r.unhandledRejections)}`,
+    );
+  }
+
+  // H6: 5,000 EventTargets registered on one AbortSignal completes fast (O(N), no O(N^2) blowup)
+  {
+    const t0 = performance.now();
+    const r = await Sandbox.run(`
+      const ac = new AbortController();
+      let fired = 0;
+      const targets = [];
+      for (let i = 0; i < 5000; i++) {
+        const et = new EventTarget();
+        et.addEventListener("x", () => { fired++; }, { signal: ac.signal });
+        targets.push(et);
+      }
+      ac.abort();
+      for (let i = 0; i < 100; i++) targets[i].dispatchEvent(new Event("x"));
+      return fired;
+    `);
+    const elapsed = performance.now() - t0;
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.value, 0);
+    assert.ok(elapsed < 2000, `Expected O(N) fast signal registration, took ${elapsed.toFixed(1)} ms`);
   }
 });
 

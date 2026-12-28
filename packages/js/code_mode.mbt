@@ -18,7 +18,7 @@ pub(all) struct PendingHostCall {
   promise_id : Int
   ns : String
   name : String
-  args_json : String
+  args : Array[JsValue]
 }
 
 ///|
@@ -27,16 +27,16 @@ pub(all) struct PendingHostCall {
 pub(all) struct HostCallResolution {
   promise_id : Int
   ok : Bool
-  value_json : String
+  value : JsValue
   error : String
 }
 
 ///|
 pub fn HostCallResolution::ok(
   promise_id : Int,
-  value_json : String,
+  value : JsValue,
 ) -> HostCallResolution {
-  { promise_id, ok: true, value_json, error: "" }
+  { promise_id, ok: true, value, error: "" }
 }
 
 ///|
@@ -44,14 +44,14 @@ pub fn HostCallResolution::err(
   promise_id : Int,
   error : String,
 ) -> HostCallResolution {
-  { promise_id, ok: false, value_json: "", error }
+  { promise_id, ok: false, value: JsValue::Undefined, error }
 }
 
 ///|
 /// Tagged outcome of `SandboxSession::start` or `SandboxSession::step`.
 #derive(Eq, Debug)
 pub(all) enum SandboxStepResult {
-  Completed(String, Array[String], Array[String])
+  Completed(JsValue, Array[String], Array[String])
   Suspended(Array[PendingHostCall], Array[String], Array[String])
   Failed(String, Array[String], Array[String])
 }
@@ -88,6 +88,7 @@ priv struct SessionState {
   pending_calls : Array[PendingHostCall]
   unhandled_rejections : Array[String]
   mut status : SessionStatus
+  mut terminal_value : JsValue
   mut terminal_text : String
   mut in_turn : Bool
   mut core_base_end : UInt32
@@ -155,26 +156,10 @@ fn make_session_dispatch(
     }
     let m = state.methods[idx]
     let res = try {
-      let args_json = if argc == 0U {
-        "[]"
-      } else {
-        // Serialize element-by-element so guest `Array.prototype.toJSON` can never
-        // spoof a non-array pending-call payload.
-        let sb = StringBuilder()
-        sb.write_char('[')
-        for i = 0U; i < argc; i = i + 1U {
-          if i > 0U {
-            sb.write_char(',')
-          }
-          let j = rt.json_stringify(rt.arg(a, i), val_undefined, val_undefined)
-          if j.is_string() {
-            sb.write_string(rt.to_mbt_string(j))
-          } else {
-            sb.write_string("null")
-          }
-        }
-        sb.write_char(']')
-        sb.to_string()
+      let args : Array[JsValue] = Array(capacity=u32i(argc))
+      let budget = rt.new_marshal_budget()
+      for i = 0U; i < argc; i = i + 1U {
+        args.push(rt.to_js_value_depth(rt.arg(a, i), 0, budget))
       }
       let p = rt.new_promise_checked()
       let pid = state.next_promise_id
@@ -184,7 +169,7 @@ fn make_session_dispatch(
         promise_id: pid,
         ns: m.ns,
         name: m.name,
-        args_json,
+        args,
       })
       p
     } catch {
@@ -275,6 +260,7 @@ pub fn SandboxSession::new(
   determinism? : DeterminismConfig? = None,
   bridge? : &JsHostBridge = NoopHostBridge::new(),
   web_globals? : Bool = true,
+  crypto_key? : Bytes? = None,
 ) -> SandboxSession {
   let rt = Runtime::new(limits~, bridge~, web_globals~)
   let norm_ns = normalize_namespaces(namespaces)
@@ -285,6 +271,7 @@ pub fn SandboxSession::new(
     pending_calls: [],
     unhandled_rejections: [],
     status: Ready,
+    terminal_value: JsValue::Undefined,
     terminal_text: "",
     in_turn: false,
     core_base_end: 0U,
@@ -294,8 +281,14 @@ pub fn SandboxSession::new(
   install_session_globals(rt, state)
   match determinism {
     Some(det) => {
-      rt.set_now_ms(det.now_ms)
+      rt.init_now_ms(det.now_ms)
       rt.set_random_seed(det.seed)
+    }
+    None => ()
+  }
+  match crypto_key {
+    Some(k) => {
+      let _ = rt.set_crypto_key(k)
     }
     None => ()
   }
@@ -336,27 +329,12 @@ fn SandboxSession::flush_unhandled(self : SandboxSession) -> Unit {
 }
 
 ///|
-fn SandboxSession::value_to_json(
-  self : SandboxSession,
-  v : Value,
-) -> String raise Throw {
-  if v.is_undefined() {
-    return ""
-  }
-  let j = self.rt.json_stringify(v, val_undefined, val_undefined)
-  if j.is_string() {
-    self.rt.to_mbt_string(j)
-  } else {
-    ""
-  }
-}
-
-///|
 fn SandboxSession::fail_step(
   self : SandboxSession,
   msg : String,
 ) -> SandboxStepResult {
   self.state.status = Failed
+  self.state.terminal_value = JsValue::Undefined
   self.state.terminal_text = msg
   SandboxStepResult::Failed(
     msg,
@@ -375,7 +353,7 @@ fn SandboxSession::finish_step(
       let pstate = self.rt.hidden(completion, 0U).bits
       if pstate == 1UL {
         self.rt.async_result = val_undefined
-        let val_json = self.value_to_json(self.rt.hidden(completion, 1U))
+        let val = self.rt.to_js_value(self.rt.hidden(completion, 1U))
         self.rt.run_jobs()
         if !self.state.pending_calls.is_empty() {
           let _ = self.rt.cancel_all_host_pending("Unawaited host call")
@@ -383,10 +361,10 @@ fn SandboxSession::finish_step(
         }
         self.flush_unhandled()
         self.state.status = Completed
-        self.state.terminal_text = val_json
+        self.state.terminal_value = val
         Ok(
           SandboxStepResult::Completed(
-            val_json,
+            val,
             self.copy_logs(),
             self.state.copy_unhandled(),
           ),
@@ -424,7 +402,7 @@ fn SandboxSession::finish_step(
       }
     } else {
       self.rt.async_result = val_undefined
-      let val_json = self.value_to_json(completion)
+      let val = self.rt.to_js_value(completion)
       self.rt.run_jobs()
       if !self.state.pending_calls.is_empty() {
         let _ = self.rt.cancel_all_host_pending("Unawaited host call")
@@ -432,10 +410,10 @@ fn SandboxSession::finish_step(
       }
       self.flush_unhandled()
       self.state.status = Completed
-      self.state.terminal_text = val_json
+      self.state.terminal_value = val
       Ok(
         SandboxStepResult::Completed(
-          val_json,
+          val,
           self.copy_logs(),
           self.state.copy_unhandled(),
         ),
@@ -606,6 +584,34 @@ fn remove_pending_call(calls : Array[PendingHostCall], pid : Int) -> Bool {
 }
 
 ///|
+/// Validate that a batch of resolutions targets live, distinct pending calls
+/// without mutating session state.
+pub fn SandboxSession::validate_resolutions(
+  self : SandboxSession,
+  resolutions : ArrayView[HostCallResolution],
+) -> Result[Unit, String] {
+  if self.rt.disposed {
+    return Err("Runtime disposed")
+  }
+  if self.state.in_turn {
+    return Err("Sandbox session is already executing a turn")
+  }
+  match self.state.status {
+    Suspended => ()
+    Ready => return Err("Sandbox session has not started")
+    Completed | Failed => return Ok(())
+  }
+  let seen : Set[Int] = Set([])
+  for r in resolutions {
+    if seen.contains(r.promise_id) || !self.rt.host_pending.contains(r.promise_id) {
+      return Err("Unknown or duplicate pending promise_id: \{r.promise_id}")
+    }
+    seen.insert(r.promise_id)
+  }
+  Ok(())
+}
+
+///|
 /// Apply a batch of host-call resolutions (resolving or rejecting their guest
 /// Promises), drain microtasks under `SandboxLimits`, and return the next
 /// `SandboxStepResult`.
@@ -633,15 +639,15 @@ pub fn SandboxSession::step(
     Suspended => ()
   }
 
-  // Validate all resolution IDs before mutating any pending state.
-  let seen : Set[Int] = Set([])
-  for r in resolutions {
-    if seen.contains(r.promise_id) || !self.rt.host_pending.contains(r.promise_id) {
-      return self.fail_step(
-        "Unknown or duplicate pending promise_id: \{r.promise_id}",
+  // Validate all resolution IDs without permanently killing the session on caller mistake.
+  match self.validate_resolutions(resolutions) {
+    Ok(_) => ()
+    Err(msg) =>
+      return SandboxStepResult::Failed(
+        msg,
+        self.copy_logs(),
+        self.state.copy_unhandled(),
       )
-    }
-    seen.insert(r.promise_id)
   }
 
   self.state.in_turn = true
@@ -653,20 +659,15 @@ pub fn SandboxSession::step(
           let _ = remove_pending_call(self.state.pending_calls, r.promise_id)
           self.rt.with_root(p, (proot) => {
             if r.ok {
-              let val = if r.value_json.is_empty() {
-                val_undefined
-              } else {
-                let bytes = string_to_wtf8_bytes(r.value_json)
-                try {
-                  self.rt.json_parse(bytes, val_undefined)
-                } catch {
-                  Throw(err) => {
-                    if self.rt.terminated {
-                      raise Throw(err)
-                    }
-                    self.rt.reject(self.rt.rooted(proot), err)
-                    return
+              let val = try {
+                self.rt.from_js_value(r.value)
+              } catch {
+                Throw(err) => {
+                  if self.rt.terminated {
+                    raise Throw(err)
                   }
+                  self.rt.reject(self.rt.rooted(proot), err)
+                  return
                 }
               }
               self.rt.resolve(self.rt.rooted(proot), val)
@@ -703,7 +704,7 @@ pub fn SandboxSession::current_result(self : SandboxSession) -> SandboxStepResul
   match self.state.status {
     Completed =>
       SandboxStepResult::Completed(
-        self.state.terminal_text,
+        self.state.terminal_value,
         self.copy_logs(),
         self.state.copy_unhandled(),
       )
@@ -720,6 +721,11 @@ pub fn SandboxSession::current_result(self : SandboxSession) -> SandboxStepResul
         self.state.copy_unhandled(),
       )
   }
+}
+
+///|
+pub fn SandboxSession::limits(self : SandboxSession) -> SandboxLimits {
+  self.rt.limits()
 }
 
 ///|

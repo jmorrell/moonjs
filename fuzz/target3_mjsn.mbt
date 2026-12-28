@@ -497,9 +497,21 @@ fn target3_run_case(
       for i = 0; i < pending.length(); i = i + 1 {
         let p = pending[i]
         let r = match (case_idx + i) % 4 {
-          0 => @js.HostCallResolution::ok(p.promise_id, "true")
-          1 => @js.HostCallResolution::ok(p.promise_id, "[1,2,3]")
-          2 => @js.HostCallResolution::ok(p.promise_id, "{\"ok\":1}")
+          0 => @js.HostCallResolution::ok(p.promise_id, @js.JsValue::Bool(true))
+          1 =>
+            @js.HostCallResolution::ok(
+              p.promise_id,
+              @js.JsValue::Array([
+                @js.JsValue::Number(1.0),
+                @js.JsValue::Number(2.0),
+                @js.JsValue::Number(3.0),
+              ]),
+            )
+          2 =>
+            @js.HostCallResolution::ok(
+              p.promise_id,
+              @js.JsValue::Object(Map([("ok", @js.JsValue::Number(1.0))])),
+            )
           _ => @js.HostCallResolution::err(p.promise_id, "fuzz-err")
         }
         resolutions.push(r)

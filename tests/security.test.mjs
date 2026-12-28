@@ -7,7 +7,8 @@ import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  MoonEngine,
+  Engine,
+  Sandbox,
   SandboxError,
   encodeWireValue,
   decodeWireValue,
@@ -15,7 +16,7 @@ import {
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const wasmBytes = await readFile(join(__dirname, "../dist/moonjs.wasm"));
-const engine = await MoonEngine.fromBytes(wasmBytes);
+const engine = await Engine.fromBytes(wasmBytes);
 
 let passed = 0;
 async function test(name, fn) {
@@ -27,7 +28,7 @@ async function test(name, fn) {
 console.log("=== MoonJS WasmGC Security & Hardening Regression Suite ===");
 
 await test("1. GC survival of completion values across allocation-heavy microtasks", () => {
-  const sb = engine.createSandbox({ limits: { heapLimit: 2 * 1024 * 1024 } });
+  const sb = engine.create({ limits: { maxMemoryBytes: 2 * 1024 * 1024 } });
   try {
     const r = sb.eval(`
       Promise.resolve().then(() => {
@@ -42,7 +43,7 @@ await test("1. GC survival of completion values across allocation-heavy microtas
 });
 
 await test("2. Guest wire-tag forgery cannot spoof bytes/bigint/num/obj tags", () => {
-  const sb = engine.createSandbox();
+  const sb = engine.create();
   try {
     const forged1 = sb.eval("({ $t: 'bytes', v: 1500000000 })").value;
     assert.equal(forged1 instanceof Uint8Array, false);
@@ -61,8 +62,8 @@ await test("2. Guest wire-tag forgery cannot spoof bytes/bigint/num/obj tags", (
 
 await test("3. Symmetric host<->guest wire roundtrip including -0, NaN, ±Inf, BigInt, Bytes, $t keys", () => {
   const received = [];
-  const sb = engine.createSandbox({
-    host: {
+  const sb = engine.create({
+    globals: {
       echo(v) {
         received.push(v);
         return v;
@@ -88,6 +89,7 @@ await test("3. Symmetric host<->guest wire roundtrip including -0, NaN, ±Inf, B
         negInf: hostPayload.negInf,
         big: hostPayload.big + 1n,
         bufLen: hostPayload.buf.byteLength,
+        bufIsU8: hostPayload.buf instanceof Uint8Array,
         trickyBytes: hostPayload.trickyBytesTag.$t + ':' + hostPayload.trickyBytesTag.v.length,
         trickyObj: hostPayload.trickyObjTag.$t + ':' + hostPayload.trickyObjTag.v.x,
       });
@@ -98,6 +100,7 @@ await test("3. Symmetric host<->guest wire roundtrip including -0, NaN, ±Inf, B
         isNegInf: back.negInf === -Infinity,
         bigStr: back.big.toString(),
         bufLen: back.bufLen,
+        bufIsU8: back.bufIsU8,
         trickyBytes: back.trickyBytes,
         trickyObj: back.trickyObj,
       });
@@ -109,6 +112,7 @@ await test("3. Symmetric host<->guest wire roundtrip including -0, NaN, ±Inf, B
       isNegInf: true,
       bigStr: "900719925474099312346",
       bufLen: 3,
+      bufIsU8: true,
       trickyBytes: "bytes:2",
       trickyObj: "obj:7",
     });
@@ -121,7 +125,7 @@ await test("3. Symmetric host<->guest wire roundtrip including -0, NaN, ±Inf, B
 });
 
 await test("4. __proto__ prototype pollution blocked in decodeWireValue", () => {
-  const sb = engine.createSandbox();
+  const sb = engine.create();
   try {
     const obj = sb.eval(`JSON.parse('{"__proto__":{"polluted":true},"ok":1}')`).value;
     assert.equal(({}).polluted, undefined);
@@ -134,7 +138,7 @@ await test("4. __proto__ prototype pollution blocked in decodeWireValue", () => 
 });
 
 await test("5. DAG and sparse-array marshaling bombs rejected within budget", () => {
-  const sb = engine.createSandbox({ limits: { maxSteps: 100_000, heapLimit: 1024 * 1024 } });
+  const sb = engine.create({ limits: { maxSteps: 100_000, maxMemoryBytes: 1024 * 1024 } });
   try {
     assert.throws(
       () => sb.eval("let a = [1]; for (let i = 0; i < 22; i++) a = [a, a]; a"),
@@ -144,7 +148,7 @@ await test("5. DAG and sparse-array marshaling bombs rejected within budget", ()
     sb.destroy();
   }
 
-  const sb2 = engine.createSandbox({ limits: { maxSteps: 100_000, heapLimit: 1024 * 1024 } });
+  const sb2 = engine.create({ limits: { maxSteps: 100_000, maxMemoryBytes: 1024 * 1024 } });
   try {
     assert.throws(
       () => sb2.eval("const q = []; q.length = 4000000; q"),
@@ -156,7 +160,7 @@ await test("5. DAG and sparse-array marshaling bombs rejected within budget", ()
 });
 
 await test("6. Native array loops charge fuel (Array.fill & sparse indexOf)", () => {
-  const sb = engine.createSandbox({ limits: { maxSteps: 50_000 } });
+  const sb = engine.create({ limits: { maxSteps: 50_000 } });
   try {
     assert.throws(
       () => sb.eval("const a = new Array(200000); for (let i = 0; i < 5; i++) a.fill(i);"),
@@ -166,7 +170,7 @@ await test("6. Native array loops charge fuel (Array.fill & sparse indexOf)", ()
     sb.destroy();
   }
 
-  const sb2 = engine.createSandbox({ limits: { maxSteps: 50_000 } });
+  const sb2 = engine.create({ limits: { maxSteps: 50_000 } });
   try {
     assert.throws(
       () => sb2.eval("const a = []; a.length = 5000000; a.indexOf(1);"),
@@ -178,8 +182,8 @@ await test("6. Native array loops charge fuel (Array.fill & sparse indexOf)", ()
 });
 
 await test("7. Throwing host imports never corrupt WasmGC state", () => {
-  const sb = engine.createSandbox({
-    host: {
+  const sb = engine.create({
+    globals: {
       throwNullProto() {
         throw Object.create(null);
       },
@@ -208,7 +212,7 @@ await test("7. Throwing host imports never corrupt WasmGC state", () => {
   }
 
   let count = 0;
-  const sbCancel = engine.createSandbox({
+  const sbCancel = engine.create({
     checkCancelled() {
       if (++count >= 2) throw new Error("callback exploded");
       return false;
@@ -225,12 +229,12 @@ await test("7. Throwing host imports never corrupt WasmGC state", () => {
 });
 
 await test("8. Limit validation rejects negative, NaN, and Infinity values", () => {
-  assert.throws(() => engine.createSandbox({ limits: { maxArrayLen: -1 } }), RangeError);
-  assert.throws(() => engine.createSandbox({ limits: { maxPendingPromises: Infinity } }), RangeError);
-  assert.throws(() => engine.createSandbox({ limits: { heapLimit: NaN } }), RangeError);
-  assert.throws(() => engine.createSandbox({ limits: { maxSteps: -5 } }), RangeError);
+  assert.throws(() => engine.create({ limits: { maxArrayLen: -1 } }), RangeError);
+  assert.throws(() => engine.create({ limits: { maxPendingPromises: Infinity } }), RangeError);
+  assert.throws(() => engine.create({ limits: { maxMemoryBytes: NaN } }), RangeError);
+  assert.throws(() => engine.create({ limits: { maxSteps: -5 } }), RangeError);
 
-  const sbZero = engine.createSandbox({ limits: { maxPendingPromises: 0 } });
+  const sbZero = engine.create({ limits: { maxPendingPromises: 0 } });
   try {
     assert.throws(() => sbZero.eval("new Promise(() => {})"), SandboxError);
   } finally {
@@ -241,8 +245,8 @@ await test("8. Limit validation rejects negative, NaN, and Infinity values", () 
 await test("9. evalAsync: incremental settlement, top-level Promise unwrapping, AbortSignal, unhandled rejection", async () => {
   // 9a. Incremental settlement: fast 5ms promise settles before slow 120ms sibling, and top-level Promise unwraps!
   const order = [];
-  const sb = engine.createSandbox({
-    host: {
+  const sb = engine.create({
+    globals: {
       slow: () => new Promise((r) => setTimeout(() => { order.push("slow"); r(10); }, 120)),
       fast: () => new Promise((r) => setTimeout(() => { order.push("fast"); r(32); }, 5)),
     },
@@ -265,9 +269,9 @@ await test("9. evalAsync: incremental settlement, top-level Promise unwrapping, 
 
   // 9b. AbortSignal cancels immediately while awaiting a never-settling host promise
   const ac = new AbortController();
-  const sbAbort = engine.createSandbox({
+  const sbAbort = engine.create({
     signal: ac.signal,
-    host: {
+    globals: {
       hang: () => new Promise(() => {}),
     },
   });
@@ -285,8 +289,8 @@ await test("9. evalAsync: incremental settlement, top-level Promise unwrapping, 
   }
 
   // 9c. Top-level async throw rejects evalAsync with SandboxError
-  const sbRej = engine.createSandbox({
-    host: {
+  const sbRej = engine.create({
+    globals: {
       failAsync: () => Promise.reject(new Error("remote 503")),
     },
   });
@@ -300,7 +304,7 @@ await test("9. evalAsync: incremental settlement, top-level Promise unwrapping, 
   }
 
   // 9d. Detached unhandled rejection reported by evalAsync
-  const sbUnh = engine.createSandbox();
+  const sbUnh = engine.create();
   try {
     await assert.rejects(
       () => sbUnh.evalAsync("Promise.reject(new Error('unhandled-oops')); 1"),
@@ -313,7 +317,7 @@ await test("9. evalAsync: incremental settlement, top-level Promise unwrapping, 
 
 await test("10. Host Intl: default on with UTC default TZ (zero TZ leak) + intl: false opt-out", () => {
   // Explicit opt-out: intl: false falls back to pure-MoonBit without host locale/TZ
-  const sbOff = engine.createSandbox({ intl: false, nowMs: 1700000000000 });
+  const sbOff = engine.create({ intl: false, determinism: { nowMs: 1700000000000 } });
   try {
     const offStr = sbOff.eval("new Date(1700000000000).toLocaleString('en-US')").value;
     assert.equal(typeof offStr, "string");
@@ -324,7 +328,7 @@ await test("10. Host Intl: default on with UTC default TZ (zero TZ leak) + intl:
   }
 
   // Default (intl: true): delegates to host V8 Intl with explicit UTC default TZ
-  const sbOn = engine.createSandbox();
+  const sbOn = engine.create();
   try {
     const r = sbOn.eval(`({
       eur: new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(1234.5),
@@ -345,15 +349,51 @@ await test("11. Zero sandbox leaks after all tests", () => {
   assert.equal(engine.liveCount, 0);
 });
 
-// Sanity check exported codec helpers directly
+// Sanity check exported codec helpers directly (including rich structured types)
 await test("12. Exported encodeWireValue / decodeWireValue roundtrip", () => {
-  const input = { a: 1, b: -0, c: NaN, d: 42n, e: new Uint8Array([9, 8]), f: { $t: "bytes", v: [1] } };
+  const ab = new ArrayBuffer(4);
+  new Uint8Array(ab).set([1, 2, 3, 4]);
+  const input = {
+    a: 1,
+    b: -0,
+    c: NaN,
+    d: 42n,
+    e: new Uint8Array([9, 8]),
+    i32: new Int32Array([-7, 1024]),
+    ab,
+    dt: new Date(1700000000000),
+    re: /foo\d+/gi,
+    mp: new Map([["k", 123n], [1, "one"]]),
+    st: new Set(["x", 2, undefined]),
+    err: new TypeError("bad input"),
+    f: { $t: "bytes", v: [1] },
+  };
   const round = decodeWireValue(JSON.parse(JSON.stringify(encodeWireValue(input))));
   assert.equal(round.a, 1);
   assert.equal(Object.is(round.b, -0), true);
   assert.equal(Number.isNaN(round.c), true);
   assert.equal(round.d, 42n);
+  assert.ok(round.e instanceof Uint8Array);
   assert.deepEqual(Array.from(round.e), [9, 8]);
+  assert.ok(round.i32 instanceof Int32Array);
+  assert.deepEqual(Array.from(round.i32), [-7, 1024]);
+  assert.ok(round.ab instanceof ArrayBuffer);
+  assert.deepEqual(Array.from(new Uint8Array(round.ab)), [1, 2, 3, 4]);
+  assert.ok(round.dt instanceof Date);
+  assert.equal(round.dt.getTime(), 1700000000000);
+  assert.ok(round.re instanceof RegExp);
+  assert.equal(round.re.source, "foo\\d+");
+  assert.equal(round.re.flags, "gi");
+  assert.ok(round.mp instanceof Map);
+  assert.equal(round.mp.get("k"), 123n);
+  assert.equal(round.mp.get(1), "one");
+  assert.ok(round.st instanceof Set);
+  assert.equal(round.st.has("x"), true);
+  assert.equal(round.st.has(2), true);
+  assert.equal(round.st.has(undefined), true);
+  assert.ok(round.err instanceof Error);
+  assert.equal(round.err.name, "TypeError");
+  assert.equal(round.err.message, "bad input");
   assert.deepEqual(round.f, { $t: "bytes", v: [1] });
 });
 
@@ -361,8 +401,8 @@ await test("13. Astra hardening: concurrent evalAsync, destroy during wait, enco
   // C1: Overlapping evalAsync rejected with busy error
   {
     let release;
-    const sb = engine.createSandbox({
-      host: { gate: () => new Promise((r) => { release = r; }) },
+    const sb = engine.create({
+      globals: { gate: () => new Promise((r) => { release = r; }) },
     });
     try {
       const p1 = sb.evalAsync("(async () => (await gate()) + 1)()");
@@ -376,7 +416,7 @@ await test("13. Astra hardening: concurrent evalAsync, destroy during wait, enco
 
   // C2: destroy() wakes and rejects active evalAsync immediately
   {
-    const sb = engine.createSandbox({ host: { hang: () => new Promise(() => {}) } });
+    const sb = engine.create({ globals: { hang: () => new Promise(() => {}) } });
     const p = sb.evalAsync("(async () => await hang())()");
     setTimeout(() => sb.destroy(), 15);
     await assert.rejects(() => p, (e) => e instanceof SandboxError && e.terminated === true);
@@ -384,9 +424,9 @@ await test("13. Astra hardening: concurrent evalAsync, destroy during wait, enco
 
   // C3: Async host-value encoding error does NOT trap/destroy the sandbox
   {
-    const sb = engine.createSandbox({
+    const sb = engine.create({
       limits: { maxValueDepth: 4 },
-      host: {
+      globals: {
         tooDeep: async () => {
           let o = {};
           for (let i = 0; i < 20; i++) o = { o };
@@ -404,9 +444,9 @@ await test("13. Astra hardening: concurrent evalAsync, destroy during wait, enco
 
   // C4: Failed pending-value conversion rejects guest promise instead of stranding it
   {
-    const sb = engine.createSandbox({
+    const sb = engine.create({
       limits: { maxStringLen: 16 },
-      host: { bigStr: async () => "x".repeat(100) },
+      globals: { bigStr: async () => "x".repeat(100) },
     });
     try {
       await assert.rejects(() => sb.evalAsync("(async () => await bigStr())()"), SandboxError);
@@ -419,9 +459,9 @@ await test("13. Astra hardening: concurrent evalAsync, destroy during wait, enco
   // C5: Unadmitted pending host call under maxPendingPromises: 0 does not hang evalAsync
   {
     let finish;
-    const sb = engine.createSandbox({
+    const sb = engine.create({
       limits: { maxPendingPromises: 0 },
-      host: { read: () => new Promise((r) => { finish = r; }) },
+      globals: { read: () => new Promise((r) => { finish = r; }) },
     });
     try {
       const r = await sb.evalAsync("try { read() } catch (e) { 42 }");
@@ -434,8 +474,8 @@ await test("13. Astra hardening: concurrent evalAsync, destroy during wait, enco
 
   // C6: Cleanup cancellation does not pollute subsequent evalAsync unhandled rejection
   {
-    const sb = engine.createSandbox({
-      host: { hang: () => new Promise(() => {}) },
+    const sb = engine.create({
+      globals: { hang: () => new Promise(() => {}) },
     });
     try {
       await assert.rejects(() => sb.evalAsync("hang(); throw new Error('boom')"), SandboxError);
@@ -451,10 +491,10 @@ await test("13. Astra hardening: concurrent evalAsync, destroy during wait, enco
     const onUnhandled = (e) => unhandled.push(e);
     process.on("unhandledRejection", onUnhandled);
     const ac = new AbortController();
-    const sb = engine.createSandbox({
+    const sb = engine.create({
       signal: ac.signal,
       checkCancelled: () => ac.signal.aborted,
-      host: {
+      globals: {
         abortNow: () => {
           ac.abort();
           return 1;
@@ -476,7 +516,7 @@ await test("13. Astra hardening: concurrent evalAsync, destroy during wait, enco
 
   // C8: Unresolved top-level guest Promise throws explicit error instead of returning {}
   {
-    const sb = engine.createSandbox();
+    const sb = engine.create();
     try {
       await assert.rejects(() => sb.evalAsync("new Promise(() => {})"), (e) => e instanceof SandboxError && /pending/i.test(e.message));
     } finally {
@@ -486,7 +526,7 @@ await test("13. Astra hardening: concurrent evalAsync, destroy during wait, enco
 
   // C9: Completion getter scheduling async host work drains inside same evalAsync
   {
-    const sb = engine.createSandbox({ host: { later: async () => 77 } });
+    const sb = engine.create({ globals: { later: async () => 77 } });
     try {
       const r = await sb.evalAsync("globalThis.got = 0; ({ get x() { later().then(v => { got = v; }); return 5; } })");
       assert.deepEqual(r.value, { x: 5 });
@@ -499,8 +539,8 @@ await test("13. Astra hardening: concurrent evalAsync, destroy during wait, enco
   // C12: Flaky err.message getter does not trap/destroy sandbox
   {
     let reads = 0;
-    const sb = engine.createSandbox({
-      host: {
+    const sb = engine.create({
+      globals: {
         flaky() {
           const e = new Error("x");
           Object.defineProperty(e, "message", {
@@ -525,8 +565,8 @@ await test("13. Astra hardening: concurrent evalAsync, destroy during wait, enco
     const before = engine.liveCount;
     assert.throws(
       () =>
-        engine.createSandbox({
-          get nowMs() {
+        engine.create({
+          get determinism() {
             throw new Error("bad options");
           },
         }),
@@ -537,7 +577,7 @@ await test("13. Astra hardening: concurrent evalAsync, destroy during wait, enco
 
   // C14: Empty-string unhandled rejection is reported
   {
-    const sb = engine.createSandbox();
+    const sb = engine.create();
     try {
       await assert.rejects(() => sb.evalAsync("Promise.reject(''); 1"), (e) => e instanceof SandboxError && e.message === "");
     } finally {
@@ -550,8 +590,8 @@ await test("14. Astra wire & Intl fidelity: Symbol, Uint8Array, sparse arrays, T
   // D1, D2, D3
   {
     const seen = [];
-    const sb = engine.createSandbox({
-      host: {
+    const sb = engine.create({
+      globals: {
         capture: (v) => {
           seen.push(v);
           return v;
@@ -584,7 +624,7 @@ await test("14. Astra wire & Intl fidelity: Symbol, Uint8Array, sparse arrays, T
   const prevTz = process.env.TZ;
   try {
     process.env.TZ = "America/Los_Angeles";
-    const sb = engine.createSandbox({ intl: true, timeZone: "UTC" });
+    const sb = engine.create({ intl: { timeZone: "UTC" } });
     try {
       // E1: Temporal.PlainDateTime must NOT shift with host TZ
       assert.equal(
@@ -656,7 +696,7 @@ await test("14. Astra wire & Intl fidelity: Symbol, Uint8Array, sparse arrays, T
 await test("15. Round-2 FFI & GC hardening: multi-batch evalAsync, sync re-entrancy, abort/cancel isolation, C1/C2/C3/C4/C11/C12/C13/C14/C17", async () => {
   // C1 on live WasmGC: [...a] and .map() under tight heap
   {
-    const sb = engine.createSandbox({ limits: { heapLimit: 4 * 1024 * 1024 } });
+    const sb = engine.create({ limits: { maxMemoryBytes: 4 * 1024 * 1024 } });
     try {
       assert.equal(
         sb.eval("const a = []; for (let i = 0; i < 30000; i++) a.push(i); ([...a]).length").value,
@@ -665,7 +705,7 @@ await test("15. Round-2 FFI & GC hardening: multi-batch evalAsync, sync re-entra
     } finally {
       sb.destroy();
     }
-    const sb2 = engine.createSandbox({ limits: { heapLimit: 1024 * 1024 } });
+    const sb2 = engine.create({ limits: { maxMemoryBytes: 1024 * 1024 } });
     try {
       assert.deepEqual(
         sb2.eval("[1, 2].map(x => { for (let i = 0; i < 400; i++) ({ g: 'z'.repeat(128), i }); return { x }; })").value,
@@ -679,8 +719,8 @@ await test("15. Round-2 FFI & GC hardening: multi-batch evalAsync, sync re-entra
   // C3 / FFI-01 / H1: multi-batch concurrent Promise.all + staggered settlements
   {
     let n = 0;
-    const sb = engine.createSandbox({
-      host: {
+    const sb = engine.create({
+      globals: {
         h: async (x) => x * 10,
         staggered: () => (++n < 3 ? Promise.resolve(n) : Promise.resolve().then(() => n)),
       },
@@ -704,8 +744,8 @@ await test("15. Round-2 FFI & GC hardening: multi-batch evalAsync, sync re-entra
   {
     let reenterErr = null;
     let sb;
-    sb = engine.createSandbox({
-      host: {
+    sb = engine.create({
+      globals: {
         reenter: () => {
           try {
             sb.eval("1");
@@ -730,8 +770,8 @@ await test("15. Round-2 FFI & GC hardening: multi-batch evalAsync, sync re-entra
     }
 
     let sbKill;
-    sbKill = engine.createSandbox({
-      host: {
+    sbKill = engine.create({
+      globals: {
         kill: () => {
           sbKill.destroy();
           return 1;
@@ -748,9 +788,9 @@ await test("15. Round-2 FFI & GC hardening: multi-batch evalAsync, sync re-entra
   {
     let release;
     const ac = new AbortController();
-    const sb = engine.createSandbox({
+    const sb = engine.create({
       signal: ac.signal,
-      host: {
+      globals: {
         gate: () => new Promise((r) => { release = r; }),
       },
     });
@@ -767,8 +807,8 @@ await test("15. Round-2 FFI & GC hardening: multi-batch evalAsync, sync re-entra
 
   // FFI-04: cancelled hang().then(x => x) must not poison next evalAsync with child rejection
   {
-    const sb = engine.createSandbox({
-      host: { hang: () => new Promise(() => {}) },
+    const sb = engine.create({
+      globals: { hang: () => new Promise(() => {}) },
     });
     try {
       await assert.rejects(
@@ -783,9 +823,9 @@ await test("15. Round-2 FFI & GC hardening: multi-batch evalAsync, sync re-entra
 
   // C11 / FFI-05: oversized async host result is catchable inside guest try/catch
   {
-    const sb = engine.createSandbox({
+    const sb = engine.create({
       limits: { maxStringLen: 16 },
-      host: { bigStr: async () => "x".repeat(100) },
+      globals: { bigStr: async () => "x".repeat(100) },
     });
     try {
       const r = await sb.evalAsync("(async () => { try { await bigStr(); return 'no'; } catch (e) { return 'caught'; } })()");
@@ -797,7 +837,7 @@ await test("15. Round-2 FFI & GC hardening: multi-batch evalAsync, sync re-entra
 
   // FFI-06: completion getter scheduling VM-only microtask runs before evalAsync resolves
   {
-    const sb = engine.createSandbox();
+    const sb = engine.create();
     try {
       await sb.evalAsync("globalThis.flag = 0; ({ get x() { Promise.resolve().then(() => { flag = 1; }); return 5; } })");
       assert.equal(sb.eval("flag").value, 1);
@@ -809,9 +849,9 @@ await test("15. Round-2 FFI & GC hardening: multi-batch evalAsync, sync re-entra
   // FFI-07: cancellation during unhandled rejection stack getter preserves terminated: true
   {
     let cancelled = false;
-    const sb = engine.createSandbox({
+    const sb = engine.create({
       checkCancelled: () => cancelled,
-      host: {
+      globals: {
         stop: () => {
           cancelled = true;
           return 1;
@@ -834,13 +874,13 @@ await test("15. Round-2 FFI & GC hardening: multi-batch evalAsync, sync re-entra
   // FFI-09: invalid signal option throws TypeError before allocating handle
   {
     const before = engine.liveCount;
-    assert.throws(() => engine.createSandbox({ signal: {} }), TypeError);
+    assert.throws(() => engine.create({ signal: {} }), TypeError);
     assert.equal(engine.liveCount, before);
   }
 
   // C12 / M2: sync eval surfaces unhandled rejection, and multiple rejections don't bleed across turns
   {
-    const sb = engine.createSandbox();
+    const sb = engine.create();
     try {
       assert.throws(() => sb.eval("Promise.reject(new Error('sync-boom')); 1"), /sync-boom/);
       assert.equal((await sb.evalAsync("2")).value, 2);
@@ -857,7 +897,7 @@ await test("15. Round-2 FFI & GC hardening: multi-batch evalAsync, sync re-entra
 
   // C14 / M1: pending host call left by sync eval does not hang subsequent evalAsync
   {
-    const sb = engine.createSandbox({ host: { hang: () => new Promise(() => {}) } });
+    const sb = engine.create({ globals: { hang: () => new Promise(() => {}) } });
     try {
       assert.equal(sb.eval("hang(); 1").value, 1);
       assert.equal((await sb.evalAsync("2")).value, 2);
@@ -868,7 +908,7 @@ await test("15. Round-2 FFI & GC hardening: multi-batch evalAsync, sync re-entra
 
   // C13 / C17 / FFI-10 / FFI-11 / FFI-14 / M6: compact base64 bytes at depth 0, pre-alloc encode cap, strict byte validation, sparse prototype isolation
   {
-    const sb = engine.createSandbox({ limits: { maxValueDepth: 0 } });
+    const sb = engine.create({ limits: { maxValueDepth: 0 } });
     try {
       sb.setGlobal("b", new Uint8Array([1, 2, 255]));
       assert.deepEqual(Array.from(sb.eval("b").value), [1, 2, 255]);
@@ -876,7 +916,7 @@ await test("15. Round-2 FFI & GC hardening: multi-batch evalAsync, sync re-entra
       sb.destroy();
     }
 
-    const sbCap = engine.createSandbox({ limits: { maxStringLen: 16, maxArrayLen: 2 } });
+    const sbCap = engine.create({ limits: { maxStringLen: 16, maxArrayLen: 2 } });
     try {
       assert.throws(() => sbCap.setGlobal("big", "x".repeat(100)), RangeError);
       assert.throws(() => sbCap.setGlobal("arr", [1, 2, 3]), RangeError);
@@ -885,7 +925,7 @@ await test("15. Round-2 FFI & GC hardening: multi-batch evalAsync, sync re-entra
     }
 
     // Control-char expansion accounted in marshal budget (C13)
-    const sbCtrl = engine.createSandbox({ limits: { heapLimit: 128 * 1024 } });
+    const sbCtrl = engine.create({ limits: { maxMemoryBytes: 128 * 1024 } });
     try {
       assert.throws(
         () => sbCtrl.eval("'\\u0001'.repeat(20000)"),
@@ -915,7 +955,7 @@ await test("16. Round-2 Intl hardening: typed errors, decimal toLocaleString, Te
   const prevTz = process.env.TZ;
   try {
     process.env.TZ = "Asia/Tokyo";
-    const sb = engine.createSandbox({ intl: true, timeZone: "America/Los_Angeles" });
+    const sb = engine.create({ intl: { timeZone: "America/Los_Angeles" } });
     try {
       // C6 / INTL-02 / INTL-03 / M4: host errors throw, NEVER leak "\x1eERR:" as data
       assert.throws(
@@ -999,8 +1039,8 @@ await test("17. Round-3 convergence hardening: abrupt sync cleanup, destroy-in-a
   {
     let resolveStale;
     let staleGetterCalls = 0;
-    const sb = engine.createSandbox({
-      host: {
+    const sb = engine.create({
+      globals: {
         slow: () =>
           new Promise((resolve) => {
             resolveStale = resolve;
@@ -1050,8 +1090,8 @@ await test("17. Round-3 convergence hardening: abrupt sync cleanup, destroy-in-a
     process.on("unhandledRejection", onUnhandled);
     let sb;
     try {
-      sb = engine.createSandbox({
-        host: {
+      sb = engine.create({
+        globals: {
           close: async () => {
             sb.destroy();
             throw new Error("disposed-in-callback");
@@ -1075,9 +1115,8 @@ await test("17. Round-3 convergence hardening: abrupt sync cleanup, destroy-in-a
 
   // Astra M8, M9, L1: Intl useGrouping: 0, DurationFormat({ seconds: 0 }), Temporal PlainDateTime & ZonedDateTime
   {
-    const sb = engine.createSandbox({
-      intl: true,
-      timeZone: "America/Los_Angeles",
+    const sb = engine.create({
+      intl: { timeZone: "America/Los_Angeles" },
     });
     try {
       assert.equal(
@@ -1107,7 +1146,7 @@ await test("17. Round-3 convergence hardening: abrupt sync cleanup, destroy-in-a
 
   // Live WasmGC DoS containment checks (Opus C1/H1/H2/H4/H5/H7/H8/H9 + DS2 H1/H2/H3/H5)
   {
-    const sb = engine.createSandbox({ limits: { heapLimit: 4 * 1024 * 1024, maxSteps: 100_000 } });
+    const sb = engine.create({ limits: { maxMemoryBytes: 4 * 1024 * 1024, maxSteps: 100_000 } });
     try {
       assert.throws(() => sb.eval("1n << 16000000n"), (e) => e instanceof SandboxError && e.terminated);
       sb.resetBudget();
@@ -1129,7 +1168,7 @@ await test("17. Round-3 convergence hardening: abrupt sync cleanup, destroy-in-a
     } finally {
       sb.destroy();
     }
-    const sbNf = engine.createSandbox({ limits: { maxStringLen: 131_072, maxSteps: 500_000 } });
+    const sbNf = engine.create({ limits: { maxStringLen: 131_072, maxSteps: 500_000 } });
     try {
       assert.throws(
         () => sbNf.eval("'\\uFDFA'.repeat(60000).normalize('NFKD')"),
@@ -1147,8 +1186,8 @@ await test("18. Round-4 convergence hardening: stack-getter cleanup, post-await 
   // Astra H1: guest `stack` getter on unhandled rejection scheduling new job + async host call
   // must NOT leak into subsequent eval or hang subsequent evalAsync.
   {
-    const sb = engine.createSandbox({
-      host: {
+    const sb = engine.create({
+      globals: {
         greet: () => new Promise((r) => setTimeout(() => r("hi"), 5)),
       },
     });
@@ -1181,9 +1220,9 @@ await test("18. Round-4 convergence hardening: stack-getter cleanup, post-await 
     let armed = true;
     let cancelled = false;
     let runs = 0;
-    const sb = engine.createSandbox({
+    const sb = engine.create({
       checkCancelled: () => cancelled,
-      host: {
+      globals: {
         trip: () => {
           runs++;
           if (armed) {
@@ -1216,7 +1255,7 @@ await test("18. Round-4 convergence hardening: stack-getter cleanup, post-await 
   {
     assert.throws(() => decodeWireValue({ $t: "bytes", v: "AB==" }), SandboxError);
     assert.throws(() => decodeWireValue({ $t: "bytes", v: "AAB=" }), SandboxError);
-    const sb = engine.createSandbox();
+    const sb = engine.create();
     try {
       const res = sb.eval("const b = new Uint8Array(4 * 1024 * 1024); b[0] = 7; b[b.length - 1] = 9; b");
       assert.ok(res.value instanceof Uint8Array);
@@ -1233,7 +1272,7 @@ await test("18. Round-4 convergence hardening: stack-getter cleanup, post-await 
     const prevTz = process.env.TZ;
     try {
       process.env.TZ = "America/Los_Angeles";
-      const sb = engine.createSandbox({ intl: true, timeZone: "UTC" });
+      const sb = engine.create({ intl: { timeZone: "UTC" } });
       try {
         assert.equal(
           sb.eval("('A'.repeat(4095) + '\\u03A3A').toLowerCase().slice(-3)").value,
@@ -1262,9 +1301,9 @@ await test("18. Round-4 convergence hardening: stack-getter cleanup, post-await 
 await test("19. Round-5 convergence hardening: stackless cancel, module retry/TDZ, Segmenter fuel, wire base64", async () => {
   // Astra R5-H1: Error.prototype.name amplification during sync cancel_all_host_pending
   {
-    const sb = engine.createSandbox({
-      limits: { maxSteps: 50_000, heapLimit: 262_144 },
-      host: { f: async () => 1 },
+    const sb = engine.create({
+      limits: { maxSteps: 50_000, maxMemoryBytes: 262_144 },
+      globals: { f: async () => 1 },
     });
     try {
       const r1 = sb.eval(
@@ -1282,7 +1321,7 @@ await test("19. Round-5 convergence hardening: stackless cancel, module retry/TD
 
   // Astra R5-H2a: promise-quota exhaustion during module graph visit rolls back cleanly
   {
-    const sb = engine.createSandbox({ limits: { maxPendingPromises: 3 } });
+    const sb = engine.create({ limits: { maxPendingPromises: 3 } });
     try {
       sb.addModule("mod:a", 'import { b } from "mod:b"; export const x = b;');
       sb.addModule("mod:b", "export const b = 99;");
@@ -1303,8 +1342,8 @@ await test("19. Round-5 convergence hardening: stackless cancel, module retry/TD
   // Astra R5-H2b: abrupt Promise.reject while TLA module awaits host call rolls back cleanly
   {
     let calls = 0;
-    const sb = engine.createSandbox({
-      host: { getVal: async () => ++calls },
+    const sb = engine.create({
+      globals: { getVal: async () => ++calls },
     });
     try {
       sb.addModule("mod:tla", "export const x = await getVal();");
@@ -1325,9 +1364,9 @@ await test("19. Round-5 convergence hardening: stackless cancel, module retry/TD
   {
     let cancelled = false;
     let runs = 0;
-    const sb = engine.createSandbox({
+    const sb = engine.create({
       checkCancelled: () => cancelled,
-      host: {
+      globals: {
         trip() {
           if (++runs === 1) cancelled = true;
         },
@@ -1350,7 +1389,7 @@ await test("19. Round-5 convergence hardening: stackless cancel, module retry/TD
 
   // DS2 M1: Intl.Segmenter pure-MoonBit fallback loop enforces maxSteps
   {
-    const sb = engine.createSandbox({ intl: false, limits: { maxSteps: 20_000 } });
+    const sb = engine.create({ intl: false, limits: { maxSteps: 20_000 } });
     try {
       assert.throws(
         () => sb.eval("new Intl.Segmenter('en', { granularity: 'word' }).segment('a '.repeat(200000))"),
@@ -1412,7 +1451,7 @@ await test("20. Round-6 convergence hardening: cyclic Proxy C1, module SCC/gen/T
     "for (let k in p) {}",
     "p.__lookupGetter__('x')",
   ]) {
-    const sb = engine.createSandbox({ limits: { maxSteps: 200 } });
+    const sb = engine.create({ limits: { maxSteps: 200 } });
     try {
       assert.throws(
         () =>
@@ -1428,7 +1467,7 @@ await test("20. Round-6 convergence hardening: cyclic Proxy C1, module SCC/gen/T
 
   // H1: rolled-back TLA continuation must not overwrite retried const export
   {
-    const sb = engine.createSandbox();
+    const sb = engine.create();
     try {
       sb.addModule(
         "mod:h1",
@@ -1462,7 +1501,7 @@ await test("20. Round-6 convergence hardening: cyclic Proxy C1, module SCC/gen/T
   // H2: cyclic module SCC rollback recovers cleanly on retry
   {
     let calls = 0;
-    const sb = engine.createSandbox({ host: { getVal: async () => ++calls } });
+    const sb = engine.create({ globals: { getVal: async () => ++calls } });
     try {
       sb.addModule("mod:cycA", 'import { b } from "mod:cycB"; export const a = (await getVal()) + b;');
       sb.addModule("mod:cycB", 'import "mod:cycA"; export const b = 10;');
@@ -1481,7 +1520,7 @@ await test("20. Round-6 convergence hardening: cyclic Proxy C1, module SCC/gen/T
 
   // H3: stale dependency reactions must not execute retried importer prematurely
   {
-    const sb = engine.createSandbox({ limits: { maxPendingPromises: 14 } });
+    const sb = engine.create({ limits: { maxPendingPromises: 14 } });
     try {
       sb.addModule("mod:b3", "await 0; export const b = 1;");
       sb.addModule("mod:c3", "await 0; await 0; export const c = 2;");
@@ -1503,7 +1542,7 @@ await test("20. Round-6 convergence hardening: cyclic Proxy C1, module SCC/gen/T
 
   // H4: TLA startup promise-quota exhaustion rolls back cleanly instead of poisoning module
   {
-    const sb = engine.createSandbox({ limits: { maxPendingPromises: 3 } });
+    const sb = engine.create({ limits: { maxPendingPromises: 3 } });
     try {
       sb.addModule("mod:h4", "export const a = await 33;");
       await assert.rejects(
@@ -1522,7 +1561,7 @@ await test("20. Round-6 convergence hardening: cyclic Proxy C1, module SCC/gen/T
 
   // H5: error stack stays bounded under maxStringLen & heapLimit
   {
-    const sb = engine.createSandbox({ limits: { maxStringLen: 8192, heapLimit: 262_144 } });
+    const sb = engine.create({ limits: { maxStringLen: 8192, maxMemoryBytes: 262_144 } });
     try {
       const r = sb.eval(`
         Error.stackTraceLimit = 64;
@@ -1539,7 +1578,7 @@ await test("20. Round-6 convergence hardening: cyclic Proxy C1, module SCC/gen/T
 
   // H6: large host arguments incur proportional step charges
   {
-    const sb = engine.createSandbox({ host: { sink: (x) => (typeof x === "string" ? x.length : x.length) } });
+    const sb = engine.create({ globals: { sink: (x) => (typeof x === "string" ? x.length : x.length) } });
     try {
       sb.eval('globalThis.smallStr = "a"; globalThis.bigStr = "a".repeat(65536); globalThis.smallBuf = new Uint8Array(4); globalThis.bigBuf = new Uint8Array(65536);');
       sb.resetBudget();
@@ -1559,7 +1598,7 @@ await test("20. Round-6 convergence hardening: cyclic Proxy C1, module SCC/gen/T
 
   // H7: TypedArray enumeration & getOwnPropertyDescriptors meter steps proportionally
   {
-    const sb = engine.createSandbox();
+    const sb = engine.create();
     try {
       sb.eval("globalThis.ta10 = new Uint8Array(10); globalThis.ta8k = new Uint8Array(8000);");
       sb.resetBudget();
@@ -1577,7 +1616,7 @@ await test("20. Round-6 convergence hardening: cyclic Proxy C1, module SCC/gen/T
 
   // M1: caught deferred-module error does not leak as unhandled rejection
   {
-    const sb = engine.createSandbox();
+    const sb = engine.create();
     try {
       sb.addModule("mod:failDef", 'throw new Error("def-boom"); export const x = 1;');
       const r = await sb.evalAsync(`(async () => {
@@ -1594,7 +1633,7 @@ await test("20. Round-6 convergence hardening: cyclic Proxy C1, module SCC/gen/T
 
   // M6: host-delegated Segmenter enforces maxArrayLen incrementally without full materialization
   {
-    const sb = engine.createSandbox({ intl: true, limits: { maxArrayLen: 4 } });
+    const sb = engine.create({ intl: true, limits: { maxArrayLen: 4 } });
     try {
       assert.throws(
         () => sb.eval("new Intl.Segmenter('en', { granularity: 'grapheme' }).segment('a'.repeat(8000))"),
@@ -1611,7 +1650,7 @@ await test("20. Round-6 convergence hardening: cyclic Proxy C1, module SCC/gen/T
 await test("21. Round-7 convergence hardening: GC-safe heap admission, rope stack prefix, SCC timeout rollback, TLA promise release, Segmenter cap=1", async () => {
   // DS1-H1 & DS1-H2: Object.getOwnPropertyDescriptors & Array.prototype.slice on primitives near heapLimit
   {
-    const sb = engine.createSandbox({ limits: { heapLimit: 262_144 } });
+    const sb = engine.create({ limits: { maxMemoryBytes: 262_144 } });
     try {
       const r = sb.eval(`
         let ok = true;
@@ -1630,7 +1669,7 @@ await test("21. Round-7 convergence hardening: GC-safe heap admission, rope stac
 
   // Astra R7 #1: 24 nested frames with 40KB rope receiver names stay under 256KB heap
   {
-    const sb = engine.createSandbox({ limits: { heapLimit: 262_144, maxStringLen: 65_536 } });
+    const sb = engine.create({ limits: { maxMemoryBytes: 262_144, maxStringLen: 65_536 } });
     try {
       const r = sb.eval(`
         Error.stackTraceLimit = 40;
@@ -1649,7 +1688,7 @@ await test("21. Round-7 convergence hardening: GC-safe heap admission, rope stac
 
   // Astra R7 #2: 2-module cycle step-limit timeout rolls back B too, so A throwing on retry rejects B as well
   {
-    const sb = engine.createSandbox({ limits: { maxSteps: 1800 } });
+    const sb = engine.create({ limits: { maxSteps: 1800 } });
     try {
       sb.addModule("file:///a.js", 'import "./b.js"; if (!globalThis.stop) while (true) {} throw "A failed";');
       sb.addModule("file:///b.js", 'import "./a.js"; export const b = 1;');
@@ -1664,7 +1703,7 @@ await test("21. Round-7 convergence hardening: GC-safe heap admission, rope stac
 
   // Astra R7 #3: suspended TLA releases its internal async_promise on rollback
   {
-    const sb = engine.createSandbox({ limits: { maxPendingPromises: 4 } });
+    const sb = engine.create({ limits: { maxPendingPromises: 4 } });
     try {
       sb.addModule(
         "file:///tla_cap.js",
@@ -1685,7 +1724,7 @@ await test("21. Round-7 convergence hardening: GC-safe heap admission, rope stac
 
   // Astra R7 #4: mixed custom-species + ordinary reactions respect maxPendingPromises, and host Segmenter works at maxArrayLen=1
   {
-    const sb = engine.createSandbox({ limits: { maxPendingPromises: 2 } });
+    const sb = engine.create({ limits: { maxPendingPromises: 2 } });
     try {
       assert.throws(
         () =>
@@ -1704,7 +1743,7 @@ await test("21. Round-7 convergence hardening: GC-safe heap admission, rope stac
       sb.destroy();
     }
 
-    const sbSeg = engine.createSandbox({ intl: true, limits: { maxArrayLen: 1 } });
+    const sbSeg = engine.create({ intl: true, limits: { maxArrayLen: 1 } });
     try {
       assert.equal(sbSeg.eval("new Intl.Segmenter('en').segment('a').containing(0).segment").value, "a");
       assert.throws(
@@ -1717,6 +1756,89 @@ await test("21. Round-7 convergence hardening: GC-safe heap admission, rope stac
   }
 
   assert.equal(engine.liveCount, 0);
+});
+
+await test("22. Unified Sandbox.create + Engine.create: nested globals, rich wire types, determinism.seed, per-tenant isolation", async () => {
+  // Top-level Sandbox.create with nested globals, determinism.seed, and rich wire roundtrip
+  const sb = await Sandbox.create({
+    determinism: { nowMs: 1700000000000, seed: "tenant-seed-42" },
+    globals: {
+      add: (a, b) => Number(a) + Number(b),
+      math: {
+        mul: (a, b) => Number(a) * Number(b),
+        asyncEcho: async (payload) => payload,
+      },
+    },
+  });
+  try {
+    sb.addModule("mod:calc", "export const base = 10;");
+    const res = await sb.evalAsync(`(async () => {
+      const { base } = await import("mod:calc");
+      const rich = await math.asyncEcho({
+        u8: new Uint8Array([1, 2, 3]),
+        dt: new Date(1700000000000),
+        mp: new Map([["a", 9n]]),
+        st: new Set(["ok", undefined]),
+        re: /hi/i,
+        undef: undefined,
+      });
+      return {
+        sum: add(base, math.mul(4, 8)),
+        isU8: rich.u8 instanceof Uint8Array && rich.u8[2] === 3,
+        dtMs: rich.dt instanceof Date ? rich.dt.getTime() : -1,
+        mapVal: rich.mp instanceof Map ? rich.mp.get("a") : null,
+        hasUndef: rich.st instanceof Set && rich.st.has(undefined),
+        reMatch: rich.re instanceof RegExp && rich.re.test("HI"),
+        now: Date.now(),
+        r1: Math.random(),
+        uuid: crypto.randomUUID(),
+      };
+    })()`);
+    assert.equal(res.value.sum, 42);
+    assert.equal(res.value.isU8, true);
+    assert.equal(res.value.dtMs, 1700000000000);
+    assert.equal(res.value.mapVal, 9n);
+    assert.equal(res.value.hasUndef, true);
+    assert.equal(res.value.reMatch, true);
+    assert.equal(res.value.now, 1700000000000);
+
+    // Identical seed produces identical Math.random() & crypto.randomUUID()
+    const sb2 = await Sandbox.create({
+      determinism: { nowMs: 1700000000000, seed: "tenant-seed-42" },
+    });
+    try {
+      const r2 = sb2.eval("({ r1: Math.random(), uuid: crypto.randomUUID() })").value;
+      assert.equal(r2.r1, res.value.r1);
+      assert.equal(r2.uuid, res.value.uuid);
+    } finally {
+      sb2.destroy();
+    }
+  } finally {
+    sb.destroy();
+  }
+
+  // Explicit Engine.create() per-tenant isolation & instanceof Engine
+  const e1 = await Engine.create();
+  const e2 = await Engine.create();
+  assert.equal(e1 instanceof Engine, true);
+  assert.equal(e2 instanceof Engine, true);
+  assert.notEqual(e1, e2);
+
+  const s1 = e1.create();
+  try {
+    assert.equal(e1.liveCount, 1);
+    assert.equal(e2.liveCount, 0);
+    s1.eval("globalThis.secret = 'tenant-1'");
+    const r2 = await e2.run("return typeof globalThis.secret");
+    assert.equal(r2.ok, true);
+    assert.equal(r2.value, "undefined");
+  } finally {
+    s1.destroy();
+  }
+  assert.equal(e1.liveCount, 0);
+  assert.equal(e2.liveCount, 0);
+  assert.equal(e1.sessionLiveCount, 0);
+  assert.equal(e2.sessionLiveCount, 0);
 });
 
 console.log(`\nALL ${passed} SECURITY & HARDENING REGRESSION TESTS PASSED!`);

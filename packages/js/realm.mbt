@@ -143,8 +143,12 @@ pub fn Runtime::new(
     symbol_set: Set([]),
     joining: [],
     random: 0x9E37_79B9_7F4A_7C15UL,
+    crypto_key: derive_crypto_key_from_seed(0x9E37_79B9_7F4A_7C15UL),
+    crypto_counter: 0UL,
     date_zone: @date.Zone::utc(),
     now_ms_val: 1700000000000.0,
+    perf_origin_ms: 1700000000000.0,
+    perf_last_now: 0.0,
     clock_fn: None,
   }
   rt.shapes.push({

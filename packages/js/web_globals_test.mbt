@@ -110,18 +110,142 @@ test "web_globals: opt-out (web_globals=false) exposes bare ES2026 only" {
     #|  typeof structuredClone,
     #|  typeof AbortController,
     #|  typeof AbortSignal,
+    #|  typeof DOMException,
+    #|  typeof Event,
+    #|  typeof CustomEvent,
+    #|  typeof EventTarget,
+    #|  typeof crypto,
+    #|  typeof Headers,
+    #|  typeof Blob,
+    #|  typeof performance,
     #|  typeof queueMicrotask,
     #|  typeof console,
     #|].join(",")
   assert_eq(
     rt.eval_to_string(check_src),
-    "undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined",
+    "undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined",
   )
 }
 
 ///|
-test "web_globals: MJSN v1 pause/resume stays tiny (~325-500 B) and preserves live web globals" {
-  // 1. Simple approval with web_globals=true MUST stay tiny (not re-serializing URL/TextEncoder/etc.)
+test "web_globals: DOMException, Event/CustomEvent/EventTarget, crypto, Headers, Blob, performance" {
+  let rt = @moonjs.Runtime::new(web_globals=true)
+  rt.init_now_ms(1700000000000.0)
+  rt.set_random_seed(42UL)
+
+  // 1. DOMException + wired built-ins (AbortSignal, structuredClone, atob/btoa)
+  let dom_src =
+    #|const d1 = new DOMException("bad char", "InvalidCharacterError");
+    #|const d2 = new DOMException();
+    #|let cloneErr = null, atobErr = null;
+    #|try { structuredClone(() => {}); } catch (e) { cloneErr = e; }
+    #|try { atob("!"); } catch (e) { atobErr = e; }
+    #|const pre = AbortSignal.abort();
+    #|[
+    #|  d1 instanceof Error, d1 instanceof DOMException, Error.isError(d1),
+    #|  d1.name, d1.message, d1.code, DOMException.INVALID_CHARACTER_ERR,
+    #|  d2.name, d2.message, d2.code,
+    #|  cloneErr instanceof DOMException, cloneErr.name, cloneErr.code,
+    #|  atobErr instanceof DOMException, atobErr.name, atobErr.code,
+    #|  pre.reason instanceof DOMException, pre.reason.name, pre.reason.code,
+    #|].join("|")
+  assert_eq(
+    rt.eval_to_string(dom_src),
+    "true|true|true|InvalidCharacterError|bad char|5|5|Error||0|true|DataCloneError|25|true|InvalidCharacterError|5|true|AbortError|20",
+  )
+
+  // 2. Event, CustomEvent, EventTarget + AbortSignal instanceof EventTarget + { once, signal, handleEvent }
+  let ev_src =
+    #|const et = new EventTarget();
+    #|const log = [];
+    #|const ac = new AbortController();
+    #|et.addEventListener("ping", (e) => { log.push("fn1:" + e.detail + ":" + (e.target === et) + ":" + (e.currentTarget === et)); e.preventDefault(); }, { once: true });
+    #|et.addEventListener("ping", { handleEvent(e) { log.push("obj:" + e.defaultPrevented); } }, { signal: ac.signal });
+    #|const ce1 = new CustomEvent("ping", { detail: "hi", cancelable: true });
+    #|const r1 = et.dispatchEvent(ce1);
+    #|ac.abort();
+    #|const r2 = et.dispatchEvent(new CustomEvent("ping", { detail: "again", cancelable: true }));
+    #|let immedCount = 0;
+    #|et.addEventListener("stop", (e) => { immedCount++; e.stopImmediatePropagation(); });
+    #|et.addEventListener("stop", () => { immedCount += 10; });
+    #|et.dispatchEvent(new Event("stop"));
+    #|[
+    #|  ce1 instanceof Event, ce1 instanceof CustomEvent,
+    #|  ac.signal instanceof EventTarget, ac.signal instanceof AbortSignal,
+    #|  r1, ce1.defaultPrevented, ce1.currentTarget === null,
+    #|  r2, immedCount, log.join(",")
+    #|].join("|")
+  assert_eq(
+    rt.eval_to_string(ev_src),
+    "true|true|true|true|false|true|true|true|1|fn1:hi:true:true,obj:true",
+  )
+
+  // 3. crypto (deterministic when seeded, rejects floats/DataView/>65536, no subtle)
+  let c_src =
+    #|const u8 = new Uint8Array(8);
+    #|const ret = crypto.getRandomValues(u8);
+    #|const uuid = crypto.randomUUID();
+    #|let floatErr = "", dvErr = "", quotaErr = "";
+    #|try { crypto.getRandomValues(new Float32Array(2)); } catch (e) { floatErr = e.name; }
+    #|try { crypto.getRandomValues(new DataView(new ArrayBuffer(4))); } catch (e) { dvErr = e.name; }
+    #|try { crypto.getRandomValues(new Uint8Array(65537)); } catch (e) { quotaErr = `${e instanceof DOMException}:${e.name}:${e.code}`; }
+    #|[
+    #|  ret === u8,
+    #|  typeof crypto.subtle,
+    #|  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(uuid),
+    #|  floatErr, dvErr, quotaErr,
+    #|  Array.from(u8).join(","), uuid,
+    #|].join("|")
+  let c_out1 = rt.eval_to_string(c_src)
+  assert_true(c_out1.has_prefix("true|undefined|true|TypeError|TypeError|true:QuotaExceededError:22|"))
+  // Same seed produces byte-identical output!
+  let rt2 = @moonjs.Runtime::new(web_globals=true)
+  rt2.set_random_seed(42UL)
+  assert_eq(rt2.eval_to_string(c_src), c_out1)
+
+  // 4. Headers
+  let h_src =
+    #|const h = new Headers([["X-Foo", "bar"], ["x-foo", "baz"], ["Set-Cookie", "a=1"], ["Set-Cookie", "b=2"]]);
+    #|h.set("Content-Type", "  application/json  ");
+    #|const keys = [...h.keys()].join(",");
+    #|const sc = h.getSetCookie().join(";");
+    #|const entries = [...h].map(([k, v]) => `${k}=${v}`).join("|");
+    #|let badName = "", badVal = "";
+    #|try { h.set("bad header", "1"); } catch (e) { badName = e.name; }
+    #|try { h.set("x-ok", "a\nb"); } catch (e) { badVal = e.name; }
+    #|[h.get("X-FOO"), h.get("content-type"), h.has("x-foo"), sc, keys, entries, badName, badVal].join("#")
+  assert_eq(
+    rt.eval_to_string(h_src),
+    "bar, baz#application/json#true#a=1;b=2#content-type,set-cookie,set-cookie,x-foo#content-type=application/json|set-cookie=a=1|set-cookie=b=2|x-foo=bar, baz#TypeError#TypeError",
+  )
+
+  // 5. Blob
+  let blob_src =
+    #|const b = new Blob(["Hello, ", new Uint8Array([0xF0, 0x9F, 0x9A, 0x80]), "!"], { type: "TEXT/PLAIN; charset=utf-8" });
+    #|const sl = b.slice(0, 5, "text/plain");
+    #|globalThis.__blobRes = null;
+    #|Promise.all([b.text(), b.bytes(), b.arrayBuffer(), sl.text()]).then(([t, u, ab, st]) => {
+    #|  globalThis.__blobRes = `${b.size}|${b.type}|${t}|${u instanceof Uint8Array}|${u.length}|${ab instanceof ArrayBuffer}|${ab.byteLength}|${sl.size}|${sl.type}|${st}`;
+    #|});
+    #|"queued"
+  assert_eq(rt.eval_to_string(blob_src), "queued")
+  assert_eq(
+    rt.eval_to_string("__blobRes"),
+    "12|text/plain; charset=utf-8|Hello, 🚀!|true|12|true|12|5|text/plain|Hello",
+  )
+
+  // 6. performance.now() & performance.timeOrigin (deterministic monotonic)
+  assert_eq(rt.eval_to_string("`${performance.timeOrigin}|${performance.now()}`"), "1700000000000|0")
+  rt.set_now_ms(1700000000250.5)
+  assert_eq(rt.eval_to_string("`${performance.timeOrigin}|${performance.now()}`"), "1700000000000|250.5")
+  // Backwards set_now_ms stays monotonic
+  rt.set_now_ms(1700000000100.0)
+  assert_eq(rt.eval_to_string("`${performance.now()}`"), "250.5")
+}
+
+///|
+test "web_globals: MJSN v1 pause/resume stays tiny (~325-400 B) and preserves all 14+ web globals" {
+  // 1. Simple approval with web_globals=true MUST stay tiny (not re-serializing URL/Headers/Blob/etc.)
   let ns : Map[String, Array[(String, Int)]] = Map([("tools", [("approve", 1)])])
   let s1 = @moonjs.SandboxSession::new(namespaces=ns, web_globals=true)
   let r1 = s1.start(
@@ -132,15 +256,20 @@ test "web_globals: MJSN v1 pause/resume stays tiny (~325-500 B) and preserves li
     _ => fail("expected Suspended")
   }
   let snap = s1.to_bytes()
-  assert_true(snap.length() <= 500)
+  assert_true(snap.length() <= 450)
   let s2 = @moonjs.SandboxSession::from_bytes(snap)
-  match s2.step([@moonjs.HostCallResolution::ok(pid, "true")]) {
-    @moonjs.SandboxStepResult::Completed(v, _, _) => assert_eq(v, "\"shipped\"")
+  match s2.step([@moonjs.HostCallResolution::ok(pid, @moonjs.JsValue::Bool(true))]) {
+    @moonjs.SandboxStepResult::Completed(v, _, _) =>
+      assert_eq(v, @moonjs.JsValue::String("shipped"))
     _ => fail("expected Completed")
   }
 
-  // 2. Live URL, URLSearchParams, TextEncoder, TextDecoder, AbortController, AbortSignal.any survive pause/resume!
-  let s3 = @moonjs.SandboxSession::new(namespaces=ns, web_globals=true)
+  // 2. Live URL, TextEncoder/Decoder, AbortController, DOMException, EventTarget, CustomEvent, Headers, Blob, crypto survive pause/resume!
+  let s3 = @moonjs.SandboxSession::new(
+    namespaces=ns,
+    determinism=Some({ now_ms: 1700000000000.0, seed: 777UL }),
+    web_globals=true,
+  )
   let src =
     #|const u = new URL("https://api.example.com/v1/items?page=1");
     #|const te = new TextEncoder();
@@ -149,24 +278,57 @@ test "web_globals: MJSN v1 pause/resume stays tiny (~325-500 B) and preserves li
     #|const any = AbortSignal.any([ac.signal]);
     #|let abortHit = false;
     #|any.addEventListener("abort", () => { abortHit = true; });
+    #|const et = new EventTarget();
+    #|let evVal = "";
+    #|et.addEventListener("msg", (e) => { evVal = e.detail; }, { signal: ac.signal });
+    #|const h = new Headers([["X-Mode", "pause"], ["Set-Cookie", "s=1"]]);
+    #|const blob = new Blob(["hello ", "snapshot"], { type: "text/plain" });
+    #|const domEx = new DOMException("saved", "TimeoutError");
+    #|const preUuid = crypto.randomUUID();
     #|const ok = await tools.approve("go");
     #|u.searchParams.set("ok", String(ok));
+    #|et.dispatchEvent(new CustomEvent("msg", { detail: "after-resume" }));
     #|ac.abort("done");
+    #|et.dispatchEvent(new CustomEvent("msg", { detail: "ignored-after-abort" }));
+    #|h.append("X-Mode", "resumed");
     #|const round = td.decode(te.encode(u.href));
-    #|return { round, abortHit, reason: any.reason, b64: atob(btoa("hi")) };
+    #|const blobText = await blob.text();
+    #|return {
+    #|  round,
+    #|  abortHit,
+    #|  reason: any.reason,
+    #|  b64: atob(btoa("hi")),
+    #|  evVal,
+    #|  hdr: h.get("x-mode"),
+    #|  cookies: h.getSetCookie(),
+    #|  blobText,
+    #|  domOk: domEx instanceof DOMException && domEx.code === 23,
+    #|  uuidDiff: crypto.randomUUID() !== preUuid,
+    #|  perfNow: performance.now(),
+    #|};
   let pid3 = match s3.start(src) {
     @moonjs.SandboxStepResult::Suspended(calls, _, _) => calls[0].promise_id
     _ => fail("expected Suspended")
   }
   let snap3 = s3.to_bytes()
-  assert_true(snap3.length() < 4096)
+  assert_true(snap3.length() < 8192)
   let s4 = @moonjs.SandboxSession::from_bytes(snap3)
-  match s4.step([@moonjs.HostCallResolution::ok(pid3, "true")]) {
-    @moonjs.SandboxStepResult::Completed(v, _, _) =>
+  match s4.step([@moonjs.HostCallResolution::ok(pid3, @moonjs.JsValue::Bool(true))]) {
+    @moonjs.SandboxStepResult::Completed(@moonjs.JsValue::Object(m), _, _) => {
       assert_eq(
-        v,
-        "{\"round\":\"https://api.example.com/v1/items?page=1&ok=true\",\"abortHit\":true,\"reason\":\"done\",\"b64\":\"hi\"}",
+        m.get("round"),
+        Some(@moonjs.JsValue::String("https://api.example.com/v1/items?page=1&ok=true")),
       )
+      assert_eq(m.get("abortHit"), Some(@moonjs.JsValue::Bool(true)))
+      assert_eq(m.get("reason"), Some(@moonjs.JsValue::String("done")))
+      assert_eq(m.get("b64"), Some(@moonjs.JsValue::String("hi")))
+      assert_eq(m.get("evVal"), Some(@moonjs.JsValue::String("after-resume")))
+      assert_eq(m.get("hdr"), Some(@moonjs.JsValue::String("pause, resumed")))
+      assert_eq(m.get("blobText"), Some(@moonjs.JsValue::String("hello snapshot")))
+      assert_eq(m.get("domOk"), Some(@moonjs.JsValue::Bool(true)))
+      assert_eq(m.get("uuidDiff"), Some(@moonjs.JsValue::Bool(true)))
+      assert_eq(m.get("perfNow"), Some(@moonjs.JsValue::Number(0.0)))
+    }
     @moonjs.SandboxStepResult::Failed(err, _, _) => fail("failed: \{err}")
     _ => fail("expected Completed")
   }
