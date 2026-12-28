@@ -12,6 +12,7 @@ Built for running untrusted LLM-generated code, user plugins, and multi-step dur
 - **~358-byte live VM pause/resume snapshots (`MJSN` v1):** suspend arbitrary guest `async`/`await` execution (including concurrent `Promise.all`, closures, `Map`/`Set`, `try`/`catch`/`finally`, cyclic graphs, `URL`, `Headers`, `Blob`, `EventTarget`, `AbortController`, independent 256-bit ChaCha20 CSPRNG state, and pending host calls with rich structured arguments), serialize to a CRC32-verified `Uint8Array`, destroy the isolate, and resume in a completely different isolate or Cloudflare Durable Object.
 - **Zero ambient authority:** guest code has **no** `fetch`, real wall-clock `setTimeout`/`setInterval`, `crypto.subtle`, `process`, filesystem, or host globals unless explicitly injected as capabilities.
 - **Fuzz-hardened:** 108,000+ grammar, bytecode (`MSBC` v1), snapshot (`MJSN` v1), RegExp, and differential V8 fuzzing cases plus 22+ security regression suites enforcing step, memory, string, array, promise, and nesting-depth caps.
+- **Opt-in erasable TypeScript (`stripTypes: true`):** strip TypeScript type annotations, interfaces, type aliases, generics, `as` / `satisfies` / `!`, `abstract` classes, overloads, `declare` blocks, and `import type` / `export type` directly inside the parser (zero extra pass, exact original line/column numbers preserved in stack traces; plain JS remains default `stripTypes: false`).
 - **14+ pure-data Web Globals + Host `Intl` by default:** host-delegated `Intl.*` + `Temporal` timezones (defaulting to `"UTC"` so host local timezone never leaks) and pure-data WinterCG Web Globals (`URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder`, `atob`, `btoa`, `structuredClone`, `AbortController`, `AbortSignal`, `DOMException`, `Event`, `CustomEvent`, `EventTarget`, `crypto.getRandomValues` / `crypto.randomUUID`, `Headers`, `Blob`, `performance.now` / `performance.timeOrigin`, `queueMicrotask`, captured `console`).
 
 ## Install
@@ -174,6 +175,42 @@ export default {
 };
 ```
 
+### 6. Opt-In Erasable TypeScript (`stripTypes: true`)
+
+Run TypeScript directly without a separate transpiler — types are erased on the fly inside MoonJS's parser, preserving exact original line & column numbers in stack traces (matching Node's `--strip-types` / TS `erasableSyntaxOnly`):
+
+```ts
+import { Sandbox } from "@jmorrell/moonjs";
+
+interface Issue {
+  id: number;
+  title: string;
+}
+
+const result = await Sandbox.run(
+  `
+  interface Summary { count: number; titles: readonly string[]; }
+  const pick = <T, K extends keyof T>(items: readonly T[], key: K): T[K][] =>
+    items.map((item) => item[key]);
+
+  const issues: Issue[] = await github.issues("security");
+  return { count: issues.length, titles: pick(issues, "title") } satisfies Summary;
+  `,
+  {
+    stripTypes: true,
+    globals: {
+      github: {
+        issues: async (label: string): Promise<Issue[]> => [
+          { id: 1, title: `Fix ${label}` },
+        ],
+      },
+    },
+  },
+);
+```
+
+In `Sandbox.create()`, modules registered via `sb.addModule("mod:util.ts", src)` with `.ts` / `.mts` suffixes automatically strip types (or pass `{ stripTypes: true | false }` per `eval` / `evalAsync` / `addModule` call). Non-erasable constructs that require runtime codegen (`enum`, runtime `namespace`, constructor parameter properties, JSX) raise a clear `SyntaxError`.
+
 ## Defaults & Configuration
 
 Every API surface (`Sandbox.run`, `Sandbox.create`, `Sandbox.start`, `Sandbox.fromBytes`, and `Engine.*`) accepts the exact same unified `SandboxOptions`:
@@ -190,6 +227,7 @@ Every API surface (`Sandbox.run`, `Sandbox.create`, `Sandbox.start`, `Sandbox.fr
 | `determinism.seed` | Host 256-bit `crypto` entropy | Deterministic seed (`number \| bigint \| string`) driving `Math.random()` and an independent 256-bit ChaCha20 CSPRNG for `crypto.getRandomValues()` and `crypto.randomUUID()`. When omitted, seeded directly from host `globalThis.crypto.getRandomValues` entropy on startup. |
 | `intl` | `true` (`"UTC"`) | `boolean \| { timeZone?: string; provider?: IntlProvider }`. Delegates `Intl.*` and `Temporal` timezone canonicalization to the host runtime's ICU engine with default `"UTC"` (zero host TZ leak). Set `intl: false` for pure-MoonBit fallback. |
 | `webGlobals` | `true` | Pure-data WinterCG globals inside the WasmGC VM: `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder`, `atob`, `btoa`, `structuredClone`, `AbortController`, `AbortSignal`, `DOMException`, `Event`, `CustomEvent`, `EventTarget`, `crypto` (`getRandomValues`/`randomUUID`), `Headers`, `Blob`, `performance` (`now`/`timeOrigin`), `queueMicrotask`, and captured `console`. Set `webGlobals: false` for bare ES2026. |
+| `stripTypes` | `false` | Opt-in erasable TypeScript syntax stripping directly inside the parser (matching Node `--strip-types` / TS `erasableSyntaxOnly`). Preserves exact source line/column numbers and snapshot mode in `MJSN` v1 flags. Rejects runtime-transform TS syntax (`enum`, `namespace`, constructor parameter properties) with a clear `SyntaxError`. |
 | `signal` | `undefined` | Host `AbortSignal` to cancel guest execution or pending async host turns immediately. |
 | `checkCancelled` | `undefined` | Cooperative cancellation callback checked during execution. |
 

@@ -715,7 +715,13 @@ fn Runtime::function_builtin(
       }
       let s = self.to_wtf8(x)
       let env = self.realms[u32i(self.realm)].lexical
-      self.evaluate_string(s, env, self.global(), @parse.Options::default(), None)
+      self.evaluate_string(
+        s,
+        env,
+        self.global(),
+        @parse.Options::new(strip_types=self.strip_types),
+        None,
+      )
     }
   }
 }

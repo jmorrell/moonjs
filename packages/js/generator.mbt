@@ -177,7 +177,10 @@ fn Runtime::dynamic_function(
   }
   // Parse before consulting newTarget.prototype. Require the generated
   // delimiters to close the parameters and function respectively.
-  let options = @parse.Options::new(dynamic_params_end=params_end)
+  let options = @parse.Options::new(
+    dynamic_params_end=params_end,
+    strip_types=self.strip_types,
+  )
   let tree = self.parse_source(bytes, @parse.Goal::Script, options, "<Function>")
   if tree.funcs.length() < 2 ||
     function_proto(tree.funcs[1]) != proto ||

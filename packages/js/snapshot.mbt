@@ -49,6 +49,9 @@ const SNAP_FLAG_WEB_GLOBALS : Int = 16
 const SNAP_FLAG_CRYPTO_STATE : Int = 32
 
 ///|
+const SNAP_FLAG_STRIP_TYPES : Int = 64
+
+///|
 const RAW_PC_TAG : UInt64 = 0x8000_0000_0000UL
 
 ///|
@@ -1665,6 +1668,9 @@ pub fn SandboxSession::to_bytes(self : SandboxSession) -> Bytes raise JsError {
   if self.rt.web_globals {
     flags = flags | SNAP_FLAG_WEB_GLOBALS
   }
+  if self.rt.strip_types {
+    flags = flags | SNAP_FLAG_STRIP_TYPES
+  }
   flags = flags | SNAP_FLAG_CRYPTO_STATE
   match self.state.status {
     Completed => flags = flags | SNAP_FLAG_COMPLETED
@@ -3252,6 +3258,7 @@ pub fn SandboxSession::from_bytes(
   now_ms? : Double? = None,
   seed? : UInt64? = None,
   crypto_key? : Bytes? = None,
+  expected_strip_types? : Bool? = None,
 ) -> SandboxSession raise JsError {
   // 1. Validate 12-byte header & IEEE CRC32 checksum
   if data.length() < 12 {
@@ -3267,15 +3274,23 @@ pub fn SandboxSession::from_bytes(
     raise snap_err("unsupported snapshot version")
   }
   let flags = data[5].to_int()
-  if (flags & 0xC0) != 0 || data[6] != b'\x00' || data[7] != b'\x00' {
+  if (flags & 0x80) != 0 || data[6] != b'\x00' || data[7] != b'\x00' {
     raise snap_err("invalid header flags or reserved bytes")
   }
   let has_crypto_state = (flags & SNAP_FLAG_CRYPTO_STATE) != 0
   let snap_web_globals = (flags & SNAP_FLAG_WEB_GLOBALS) != 0
+  let snap_strip_types = (flags & SNAP_FLAG_STRIP_TYPES) != 0
   match expected_web_globals {
     Some(exp) =>
       if exp != snap_web_globals {
         raise snap_err("snapshot webGlobals mode does not match host configuration")
+      }
+    None => ()
+  }
+  match expected_strip_types {
+    Some(exp) =>
+      if exp != snap_strip_types {
+        raise snap_err("snapshot stripTypes mode does not match host configuration")
       }
     None => ()
   }
@@ -3460,6 +3475,7 @@ pub fn SandboxSession::from_bytes(
     limits~,
     bridge~,
     web_globals=snap_web_globals,
+    strip_types=snap_strip_types,
   )
   let rt = session.rt
   rt.init_now_ms(clock_ms)

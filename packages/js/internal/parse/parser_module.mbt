@@ -17,8 +17,21 @@ fn module_item(p : Parser) -> UInt32 raise Bad {
   }
   next_token(p)
   if eat(p, K_DEFAULT) {
+    if p.options.strip_types &&
+      at_word(p, N_INTERFACE) &&
+      !peek(p).nl &&
+      peek(p).kind == T_NAME {
+      ts_skip_interface(p)
+      return ts_empty(p, pos)
+    }
     let local_default = N_DEFAULT_BINDING
     let node = if p.tok.kind == K_CLASS {
+      class_decl(p, true)
+    } else if p.options.strip_types &&
+      at_ts_word(p, b"abstract") &&
+      !peek(p).nl &&
+      peek(p).kind == K_CLASS {
+      next_token(p)
       class_decl(p, true)
     } else if p.tok.kind == K_FUNCTION || async_function(p) {
       let at = p.tok.from
@@ -38,6 +51,11 @@ fn module_item(p : Parser) -> UInt32 raise Bad {
       p.binds[b.reinterpret_as_int()].init = ref_count(p)
       add(p, Op::ExportDefault, 0, e, r, 0U, pos)
     }
+    // Erased `export default function foo(...): T;` overload signature.
+    if p.options.strip_types &&
+      p.nodes[node.reinterpret_as_int()].op == Op::Empty {
+      return node
+    }
     // The default name belongs to the function/class, not an extra
     // lexical binding. Install it before static initializers can run.
     let mut value = p.nodes[node.reinterpret_as_int()]
@@ -55,6 +73,32 @@ fn module_item(p : Parser) -> UInt32 raise Bad {
     let local_name = p.refs[p.nodes[node.reinterpret_as_int()].b.reinterpret_as_int()].name
     local_export(p, local_name, N_DEFAULT, pos)
     return node
+  }
+  if p.options.strip_types && p.tok.kind == T_ASSIGN {
+    raise ts_unsupported(p, pos, "export =")
+  }
+  if p.options.strip_types && at_ts_word(p, b"type") {
+    let next = peek(p)
+    if next.kind == T_LBRACE {
+      next_token(p)
+      ts_skip_group(p, T_LBRACE, T_RBRACE)
+      if at_word(p, N_FROM) {
+        ts_skip_type_from_clause(p)
+      } else {
+        semicolon(p)
+      }
+      return ts_empty(p, pos)
+    }
+    if next.kind == T_MUL {
+      next_token(p)
+      next_token(p)
+      if at_word(p, N_AS) {
+        next_token(p)
+        ignore(module_name(p))
+      }
+      ts_skip_type_from_clause(p)
+      return ts_empty(p, pos)
+    }
   }
   if eat(p, T_MUL) {
     let mut name = NIL
@@ -77,6 +121,13 @@ fn module_item(p : Parser) -> UInt32 raise Bad {
     let first = p.exports.length()
     let mut invalid = NIL
     while p.tok.kind != T_RBRACE {
+      if p.options.strip_types && ts_is_inline_type_specifier(p) {
+        ts_skip_inline_type_specifier(p, false)
+        if !eat(p, T_COMMA) {
+          break
+        }
+        continue
+      }
       let at = p.tok.from
       if p.tok.kind != T_NAME {
         invalid = at
@@ -122,6 +173,20 @@ fn module_item(p : Parser) -> UInt32 raise Bad {
     return add(p, Op::Empty, 0, 0U, 0U, 0U, pos)
   }
   let first = ref_count(p)
+  if p.options.strip_types {
+    match ts_try_statement(p, true) {
+      Some(s) => {
+        for i in first.reinterpret_as_int()..<p.refs.length() {
+          let r = p.refs[i]
+          if r.decl && r.scope == UNCLAIMED {
+            local_export(p, r.name, r.name, pos)
+          }
+        }
+        return s
+      }
+      None => ()
+    }
+  }
   if p.tok.kind != K_FUNCTION && p.tok.kind != K_CLASS && !async_function(p) {
     let d = decl_start(p, false)
     if d > 2U {
@@ -226,6 +291,10 @@ fn name_bytes(p : Parser, name : UInt32) -> ArrayView[Byte] {
 ///|
 fn import_decl(p : Parser) -> Unit raise Bad {
   next_token(p)
+  if p.options.strip_types && ts_is_import_type_decl(p) {
+    ts_skip_import_type_decl(p)
+    return
+  }
   let first = p.imports.length()
   let bare = p.tok.kind == T_STR
   let mut more = !bare
@@ -244,6 +313,8 @@ fn import_decl(p : Parser) -> Unit raise Bad {
       import_binding(p, NIL, p.tok)
       next_token(p)
       more = false
+    } else if p.options.strip_types && p.tok.kind == T_ASSIGN {
+      raise ts_unsupported(p, p.tok.from, "import =")
     } else {
       import_binding(p, N_DEFAULT, local_tok)
       more = eat(p, T_COMMA)
@@ -260,6 +331,13 @@ fn import_decl(p : Parser) -> Unit raise Bad {
     } else {
       expect(p, T_LBRACE)
       while p.tok.kind != T_RBRACE {
+        if p.options.strip_types && ts_is_inline_type_specifier(p) {
+          ts_skip_inline_type_specifier(p, true)
+          if !eat(p, T_COMMA) {
+            break
+          }
+          continue
+        }
         let mut tok = p.tok.copy()
         let name = module_name(p)
         if at_word(p, N_AS) {

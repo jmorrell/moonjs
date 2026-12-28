@@ -23,7 +23,7 @@ pub const TAG_STRING : UInt64 = 0xFFFC
 
 pub const TAG_SYMBOL : UInt64 = 0xFFFD
 
-pub fn compile_script(String, name? : String) -> CompiledScript raise JsError
+pub fn compile_script(String, name? : String, strip_types? : Bool) -> CompiledScript raise JsError
 
 pub fn decode_base64_strict(String, Int32) -> Result[Bytes, String]
 
@@ -176,7 +176,7 @@ type Runtime
 pub fn Runtime::add_module_bytes(Self, String, Bytes) -> Unit
 pub fn Runtime::add_module_object(Self, String, Value) -> Unit
 pub fn Runtime::add_module_program(Self, String, @parse.Program) -> Unit
-pub fn Runtime::add_module_source(Self, String, String) -> Unit
+pub fn Runtime::add_module_source(Self, String, String, strip_types? : Bool?) -> Unit
 pub fn Runtime::call_rooted_js(Self, Root, ArrayView[JsValue]) -> JsValue raise JsError
 pub fn Runtime::call_rooted_with_compiled(Self, Root, CompiledScript) -> Unit raise JsError
 pub fn Runtime::cancel_all_host_pending(Self, String) -> Int32
@@ -192,12 +192,12 @@ pub fn Runtime::detach_array_buffer(Self, Value) -> Unit raise Throw
 pub fn Runtime::dispose(Self) -> Unit
 pub fn Runtime::drain_jobs(Self) -> Unit raise JsError
 pub fn Runtime::drain_unhandled_error(Self) -> String?
-pub fn Runtime::eval(Self, String, name? : String) -> JsValue raise JsError
+pub fn Runtime::eval(Self, String, name? : String, strip_types? : Bool) -> JsValue raise JsError
 pub fn Runtime::eval_async_finish(Self) -> JsValue raise JsError
-pub fn Runtime::eval_async_start(Self, String, name? : String) -> JsValue? raise JsError
+pub fn Runtime::eval_async_start(Self, String, name? : String, strip_types? : Bool) -> JsValue? raise JsError
 pub fn Runtime::eval_compiled_roots(Self, CompiledScript, Int32) -> Array[Root] raise JsError
-pub fn Runtime::eval_script(Self, String, String) -> Value raise Throw
-pub fn Runtime::eval_to_string(Self, String, name? : String) -> String raise JsError
+pub fn Runtime::eval_script(Self, String, String, strip_types? : Bool) -> Value raise Throw
+pub fn Runtime::eval_to_string(Self, String, name? : String, strip_types? : Bool) -> String raise JsError
 pub fn Runtime::finalize_abrupt_turn(Self, String) -> Unit
 pub fn Runtime::format_uncaught(Self, Value) -> String
 pub fn Runtime::from_js_value(Self, JsValue) -> Value raise Throw
@@ -212,10 +212,10 @@ pub fn Runtime::log_count(Self) -> Int32
 pub fn Runtime::logs(Self) -> Array[String]
 pub fn Runtime::logs_since(Self, Int32) -> Array[String]
 pub fn Runtime::max_value_depth(Self) -> Int32
-pub fn Runtime::new(limits? : SandboxLimits, bridge? : &JsHostBridge, web_globals? : Bool) -> Self
+pub fn Runtime::new(limits? : SandboxLimits, bridge? : &JsHostBridge, web_globals? : Bool, strip_types? : Bool) -> Self
 pub fn Runtime::now_ms(Self) -> Double
 pub fn Runtime::owns(Self, Root) -> Bool
-pub fn Runtime::parse_module_requests(Self, String) -> Array[(String, Bool)]
+pub fn Runtime::parse_module_requests(Self, String, strip_types? : Bool) -> Array[(String, Bool)]
 pub fn Runtime::pending_host_count(Self) -> Int32
 pub fn Runtime::pending_host_tokens(Self) -> Array[Int32]
 pub fn Runtime::random_state(Self) -> UInt64
@@ -228,7 +228,7 @@ pub fn Runtime::root(Self, Value) -> Root
 pub fn Runtime::rooted(Self, Root) -> Value
 pub fn Runtime::run_compiled(Self, CompiledScript) -> JsValue raise JsError
 pub fn Runtime::run_jobs(Self) -> Unit raise Throw
-pub fn Runtime::run_module(Self, String, String, inline? : Bool) -> Value raise Throw
+pub fn Runtime::run_module(Self, String, String, inline? : Bool, strip_types? : Bool?) -> Value raise Throw
 pub fn Runtime::set_clock(Self, (() -> Double)?) -> Unit
 pub fn Runtime::set_crypto_key(Self, Bytes) -> Bool
 pub fn Runtime::set_date_zone(Self, String, BytesView) -> Bool
@@ -241,6 +241,7 @@ pub fn Runtime::set_now_ms(Self, Double) -> Unit
 pub fn Runtime::set_random_seed(Self, UInt64) -> Unit
 pub fn Runtime::steps_used(Self) -> UInt64
 pub fn Runtime::str(Self, String) -> Value
+pub fn Runtime::strip_types(Self) -> Bool
 pub fn Runtime::take_logs(Self) -> Array[String]
 pub fn Runtime::take_unhandled_error(Self) -> String?
 pub fn Runtime::take_unhandled_rejections(Self) -> Array[String]
@@ -263,16 +264,16 @@ pub fn SandboxLimits::default() -> Self
 type SandboxSession
 pub fn SandboxSession::current_result(Self) -> SandboxStepResult
 pub fn SandboxSession::dispose(Self) -> Unit
-pub fn SandboxSession::from_bytes(Bytes, limits? : SandboxLimits, expected_namespaces? : Map[String, Array[(String, Int32)]]?, bridge? : &JsHostBridge, expected_web_globals? : Bool?, now_ms? : Double?, seed? : UInt64?, crypto_key? : Bytes?) -> Self raise JsError
+pub fn SandboxSession::from_bytes(Bytes, limits? : SandboxLimits, expected_namespaces? : Map[String, Array[(String, Int32)]]?, bridge? : &JsHostBridge, expected_web_globals? : Bool?, now_ms? : Double?, seed? : UInt64?, crypto_key? : Bytes?, expected_strip_types? : Bool?) -> Self raise JsError
 pub fn SandboxSession::heap_bytes(Self) -> UInt64
 pub fn SandboxSession::is_completed(Self) -> Bool
 pub fn SandboxSession::is_failed(Self) -> Bool
 pub fn SandboxSession::is_suspended(Self) -> Bool
 pub fn SandboxSession::limits(Self) -> SandboxLimits
 pub fn SandboxSession::logs(Self) -> Array[String]
-pub fn SandboxSession::new(namespaces? : Map[String, Array[(String, Int32)]], limits? : SandboxLimits, determinism? : DeterminismConfig?, bridge? : &JsHostBridge, web_globals? : Bool, crypto_key? : Bytes?) -> Self
+pub fn SandboxSession::new(namespaces? : Map[String, Array[(String, Int32)]], limits? : SandboxLimits, determinism? : DeterminismConfig?, bridge? : &JsHostBridge, web_globals? : Bool, crypto_key? : Bytes?, strip_types? : Bool) -> Self
 pub fn SandboxSession::pending_calls(Self) -> Array[PendingHostCall]
-pub fn SandboxSession::start(Self, String, name? : String) -> SandboxStepResult
+pub fn SandboxSession::start(Self, String, name? : String, strip_types? : Bool) -> SandboxStepResult
 pub fn SandboxSession::step(Self, ArrayView[HostCallResolution]) -> SandboxStepResult
 pub fn SandboxSession::steps_used(Self) -> UInt64
 pub fn SandboxSession::to_bytes(Self) -> Bytes raise JsError

@@ -19,6 +19,7 @@ pub fn Runtime::new(
   limits? : SandboxLimits = SandboxLimits::default(),
   bridge? : &JsHostBridge = NoopHostBridge::new(),
   web_globals? : Bool = false,
+  strip_types? : Bool = false,
 ) -> Runtime {
   let serial = next_runtime_serial.val
   next_runtime_serial.val = if serial == 0xFFFF_FFFFU { 1U } else { serial + 1U }
@@ -30,6 +31,7 @@ pub fn Runtime::new(
   let rt : Runtime = {
     limits,
     web_globals,
+    strip_types,
     logs: [],
     bypass_array_cap: false,
     baseline_end: 0U,
@@ -173,6 +175,12 @@ pub fn Runtime::new(
   // Reset GC/budget counters after bootstrap so initial VM overhead is baseline
   rt.reset_budget()
   rt
+}
+
+///|
+/// Return whether erasable TypeScript syntax stripping is enabled by default on this Runtime.
+pub fn Runtime::strip_types(self : Runtime) -> Bool {
+  self.strip_types
 }
 
 ///|

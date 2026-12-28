@@ -44,6 +44,9 @@ fn class_node(p : Parser, decl : Bool, anonymous : Bool) -> UInt32 raise Bad {
   if name != NIL {
     binding = add_binding(p, p.open.length() - 1, name, BindKind::Class, 0U)
   }
+  if p.options.strip_types && p.tok.kind == T_LT {
+    ts_skip_type_params(p)
+  }
   let mut heritage = NIL
   if eat(p, K_EXTENDS) {
     let e = primary(p)
@@ -51,6 +54,13 @@ fn class_node(p : Parser, decl : Bool, anonymous : Bool) -> UInt32 raise Bad {
     if p.cover_err != NIL {
       raise cover_fault(p)
     }
+    if p.options.strip_types && ts_at_lt(p) {
+      ts_skip_type_args(p)
+    }
+  }
+  if p.options.strip_types && at_word(p, N_IMPLEMENTS) {
+    next_token(p)
+    ts_skip_type_list(p)
   }
   expect(p, T_LBRACE)
   let first_ref = ref_count(p)
@@ -60,23 +70,27 @@ fn class_node(p : Parser, decl : Bool, anonymous : Bool) -> UInt32 raise Bad {
     if eat(p, T_SEMI) {
       continue
     }
-    let m = class_member(p, first_ref, heritage != NIL)
-    if m.func != NIL &&
-      (
-        p.funcs[m.func.reinterpret_as_int()].kind == FuncKind::ClassConstructor ||
-        p.funcs[m.func.reinterpret_as_int()].kind ==
-          FuncKind::DerivedConstructor
-      ) {
-      if ctor != NIL {
-        raise fault(
-          p,
-          p.funcs[m.func.reinterpret_as_int()].from,
-          "Duplicate constructor",
-        )
-      }
-      ctor = m.func
-    } else {
-      p.tmp_members.push(m)
+    match class_member(p, first_ref, heritage != NIL) {
+      None => continue
+      Some(m) =>
+        if m.func != NIL &&
+          (
+            p.funcs[m.func.reinterpret_as_int()].kind ==
+              FuncKind::ClassConstructor ||
+            p.funcs[m.func.reinterpret_as_int()].kind ==
+              FuncKind::DerivedConstructor
+          ) {
+          if ctor != NIL {
+            raise fault(
+              p,
+              p.funcs[m.func.reinterpret_as_int()].from,
+              "Duplicate constructor",
+            )
+          }
+          ctor = m.func
+        } else {
+          p.tmp_members.push(m)
+        }
     }
   }
   let to = p.tok.to
@@ -142,6 +156,8 @@ fn modifier(p : Parser, name : UInt32) -> Bool raise Bad {
   let next = peek(p)
   if ends_name(next.kind) ||
     next.kind == T_SEMI ||
+    (p.options.strip_types &&
+      (next.kind == T_QUESTION || next.kind == T_NOT || next.kind == T_LT)) ||
     (
       next.nl &&
       (name == N_ASYNC || (next.kind == T_MUL && name != N_STATIC))
@@ -170,9 +186,62 @@ fn class_member(
   p : Parser,
   first : UInt32,
   derived : Bool,
-) -> Member raise Bad {
+) -> Member? raise Bad {
   let pos = p.tok.from
-  let stat = modifier(p, N_STATIC)
+  let mut stat = false
+  let mut accessor = false
+  let mut erased = false
+  let ts = p.options.strip_types
+  if ts {
+    let mut any_mod = false
+    while true {
+      if !stat && at_word(p, N_STATIC) {
+        let next = peek(p)
+        if !ts_ends_member_name(next.kind) &&
+          !(next.nl && next.kind == T_MUL && any_mod) {
+          stat = true
+          any_mod = true
+          next_token(p)
+          if !erased && !accessor && p.tok.kind == T_LBRACE {
+            break
+          }
+          continue
+        }
+      }
+      if at_word(p, N_PUBLIC) ||
+        at_word(p, N_PRIVATE) ||
+        at_word(p, N_PROTECTED) ||
+        at_ts_word(p, b"readonly") ||
+        at_ts_word(p, b"override") {
+        if !ts_ends_member_name(peek(p).kind) {
+          any_mod = true
+          next_token(p)
+          continue
+        }
+      }
+      if at_ts_word(p, b"declare") || at_ts_word(p, b"abstract") {
+        let next = peek(p)
+        if !next.nl && !ts_ends_member_name(next.kind) {
+          erased = true
+          any_mod = true
+          next_token(p)
+          continue
+        }
+      }
+      if !accessor && at_ts_word(p, b"accessor") {
+        let next = peek(p)
+        if !next.nl && !ts_ends_member_name(next.kind) && next.kind != T_MUL {
+          accessor = true
+          any_mod = true
+          next_token(p)
+          continue
+        }
+      }
+      break
+    }
+  } else {
+    stat = modifier(p, N_STATIC)
+  }
   let m : Member = {
     kind: MemberKind::Method,
     is_static: stat,
@@ -182,17 +251,25 @@ fn class_member(
     func: NIL,
     binding: NIL,
   }
-  if stat && p.tok.kind == T_LBRACE {
+  if stat && !erased && !accessor && p.tok.kind == T_LBRACE {
     m.kind = MemberKind::StaticBlock
     m.func = initializer(p, pos, true)
-    return m
+    return Some(m)
+  }
+  if ts && !accessor && ts_is_index_signature(p) {
+    next_token(p)
+    next_token(p)
+    ts_skip_type_annotation(p)
+    expect(p, T_RBRACK)
+    if p.tok.kind == T_COLON {
+      ts_skip_type_annotation(p)
+    }
+    semicolon(p)
+    return None
   }
   // "accessor" remains a legal element name, including at an ASI
   // boundary. As a modifier it must precede the name on the same line.
-  let mut accessor = false
-  if p.tok.kind == T_NAME &&
-    !p.tok.esc &&
-    bytes_eq_lit(name_bytes(p, p.tok.val), b"accessor") {
+  if !ts && at_ts_word(p, b"accessor") {
     let next = peek(p)
     if !next.nl &&
       !ends_name(next.kind) &&
@@ -217,6 +294,53 @@ fn class_member(
       m.kind = MemberKind::Setter
       mark = P_SETTER
     }
+  }
+  if ts && erased {
+    // Ambient (`declare`) or `abstract` member: skip without creating runtime bindings/nodes.
+    if p.tok.kind == T_PRIVATE {
+      raise fault(p, at, "Private identifier cannot be declared or abstract")
+    }
+    if p.tok.kind == T_LBRACK {
+      ts_skip_group(p, T_LBRACK, T_RBRACK)
+    } else if is_word(p.tok.kind) ||
+      p.tok.kind == T_STR ||
+      p.tok.kind == T_NUM ||
+      p.tok.kind == T_BIGINT {
+      next_token(p)
+    } else {
+      raise unexpected(p)
+    }
+    if !eat(p, T_QUESTION) && !p.tok.nl {
+      ignore(eat(p, T_NOT))
+    }
+    if p.tok.kind == T_LT ||
+      p.tok.kind == T_LPAREN ||
+      gen ||
+      async_ ||
+      fk != FuncKind::Method {
+      if !ts_is_bodyless_signature(p) {
+        raise fault(p, pos, "Abstract or ambient method cannot have an implementation")
+      }
+      ts_skip_bodyless_signature(p)
+      return None
+    }
+    if p.tok.kind == T_COLON {
+      ts_skip_type_annotation(p)
+    }
+    if p.tok.kind == T_ASSIGN {
+      raise fault(p, p.tok.from, "Ambient or abstract field cannot have an initializer")
+    }
+    semicolon(p)
+    return None
+  }
+  // Private method overload signature (`#f(x: string): void;`): skip before binding `#f`.
+  if ts && p.tok.kind == T_PRIVATE && ts_is_bodyless_private_member(p) {
+    next_token(p)
+    if !eat(p, T_QUESTION) && !p.tok.nl {
+      ignore(eat(p, T_NOT))
+    }
+    ts_skip_bodyless_signature(p)
+    return None
   }
   let mut name = NIL
   if p.tok.kind == T_PRIVATE {
@@ -260,10 +384,27 @@ fn class_member(
   if stat && name == N_PROTOTYPE {
     raise fault(p, at, "Static property named prototype")
   }
-  if accessor && p.tok.kind == T_LPAREN {
+  if p.options.strip_types {
+    if !eat(p, T_QUESTION) && !p.tok.nl {
+      ignore(eat(p, T_NOT))
+    }
+  }
+  let has_ts_tparams = p.options.strip_types && p.tok.kind == T_LT
+  if accessor && (p.tok.kind == T_LPAREN || has_ts_tparams) {
     raise unexpected(p)
   }
-  if p.tok.kind == T_LPAREN || gen || async_ || fk != FuncKind::Method {
+  if p.tok.kind == T_LPAREN ||
+    has_ts_tparams ||
+    gen ||
+    async_ ||
+    fk != FuncKind::Method {
+    if p.options.strip_types && ts_is_bodyless_signature(p) {
+      ts_skip_bodyless_signature(p)
+      return None
+    }
+    if has_ts_tparams {
+      ts_skip_type_params(p)
+    }
     if !stat && name == N_CONSTRUCTOR {
       if gen || async_ || fk != FuncKind::Method {
         raise fault(p, at, "Invalid constructor method")
@@ -279,13 +420,16 @@ fn class_member(
     if name == N_CONSTRUCTOR {
       raise fault(p, at, "Field named constructor")
     }
+    if p.options.strip_types && p.tok.kind == T_COLON {
+      ts_skip_type_annotation(p)
+    }
     m.kind = if accessor { MemberKind::Accessor } else { MemberKind::Field }
     if eat(p, T_ASSIGN) {
       m.func = initializer(p, p.tok.from, false)
     }
     semicolon(p)
   }
-  m
+  Some(m)
 }
 
 ///|

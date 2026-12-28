@@ -110,6 +110,11 @@ fn clamp_depth(v : Int) -> Int {
   if v < 0 { 0 } else if v > 1024 { 1024 } else { v }
 }
 
+///|
+fn decode_strip_mode(mode : Int, fallback : Bool) -> Bool {
+  if mode < 0 { fallback } else { mode != 0 }
+}
+
 // ============================================================================
 // Reusable Multi-Turn `LiveSandbox` Exports (`sandbox_*`)
 // ============================================================================
@@ -188,6 +193,7 @@ pub fn sandbox_create(
   max_pending_promises : Int,
   max_value_depth : Int,
   web_globals : Int,
+  strip_types : Int,
 ) -> Int {
   let id = alloc_handle()
   let max_steps = max_steps_lo.reinterpret_as_uint().to_uint64() |
@@ -201,7 +207,12 @@ pub fn sandbox_create(
     max_value_depth: clamp_depth(max_value_depth),
   }
   let bridge : WasmHostBridge = { ctx_id, sandbox_handle: id }
-  let rt = @js.Runtime::new(limits~, bridge~, web_globals=web_globals != 0)
+  let rt = @js.Runtime::new(
+    limits~,
+    bridge~,
+    web_globals=web_globals != 0,
+    strip_types=strip_types != 0,
+  )
   sandboxes.set(id, rt)
   id
 }
@@ -275,8 +286,16 @@ pub fn sandbox_add_module(
   handle : Int,
   url : String,
   source : String,
+  strip_types_mode : Int,
 ) -> Unit {
-  with_rt_or(handle, (), fn(rt) { rt.add_module_source(url, source) })
+  let strip_types : Bool? = if strip_types_mode < 0 {
+    None
+  } else {
+    Some(strip_types_mode != 0)
+  }
+  with_rt_or(handle, (), fn(rt) {
+    rt.add_module_source(url, source, strip_types~)
+  })
 }
 
 ///|
@@ -342,11 +361,17 @@ pub fn sandbox_clear_logs(handle : Int) -> Unit {
 
 ///|
 #export_name("sandbox_eval")
-pub fn sandbox_eval(handle : Int, source : String, name : String) -> String {
+pub fn sandbox_eval(
+  handle : Int,
+  source : String,
+  name : String,
+  strip_types_mode : Int,
+) -> String {
   with_rt_or(handle, invalid_handle_envelope(), fn(rt) {
     let log_start = rt.log_count()
+    let strip_types = decode_strip_mode(strip_types_mode, rt.strip_types())
     try {
-      let v = rt.eval(source, name~)
+      let v = rt.eval(source, name~, strip_types~)
       if rt.pending_host_count() > 0 {
         let _ = rt.cancel_all_host_pending(
           "Pending host call not supported in sync eval",
@@ -424,9 +449,11 @@ pub fn sandbox_eval_async_start(
   handle : Int,
   source : String,
   name : String,
+  strip_types_mode : Int,
 ) -> String {
   with_rt(handle, (rt) => {
-    match rt.eval_async_start(source, name~) {
+    let strip_types = decode_strip_mode(strip_types_mode, rt.strip_types())
+    match rt.eval_async_start(source, name~, strip_types~) {
       Some(v) => ok_envelope(rt, @js.js_value_to_wire_json(v))
       None => pending_result_envelope(rt)
     }
@@ -532,6 +559,7 @@ priv struct ParsedSessionConfig {
   det_crypto_key : Bytes?
   name : String
   web_globals : Bool?
+  strip_types : Bool?
 }
 
 ///|
@@ -565,6 +593,7 @@ fn parse_session_config(
   let mut det_crypto_key : Bytes? = None
   let mut name = "<sandbox>"
   let mut web_globals : Bool? = None
+  let mut strip_types : Bool? = None
 
   if config_json.is_empty() || config_json == "{}" {
     return Ok({
@@ -576,6 +605,7 @@ fn parse_session_config(
       det_crypto_key,
       name,
       web_globals,
+      strip_types,
     })
   }
   let root = match @js.parse_plain_json(config_json) {
@@ -590,6 +620,10 @@ fn parse_session_config(
   }
   match root.get("webGlobals") {
     Some(@js.JsValue::Bool(b)) => web_globals = Some(b)
+    _ => ()
+  }
+  match root.get("stripTypes") {
+    Some(@js.JsValue::Bool(b)) => strip_types = Some(b)
     _ => ()
   }
   match root.get("maxSteps") {
@@ -709,6 +743,7 @@ fn parse_session_config(
     det_crypto_key,
     name,
     web_globals,
+    strip_types,
   })
 }
 
@@ -740,6 +775,7 @@ pub fn session_start(
     bridge~,
     web_globals=cfg.web_globals.unwrap_or(true),
     crypto_key=cfg.det_crypto_key,
+    strip_types=cfg.strip_types.unwrap_or(false),
   )
   let handle = alloc_handle()
   let res = sess.start(source, name=cfg.name)
@@ -825,6 +861,7 @@ pub fn session_from_bytes_b64(
       now_ms=cfg.det_now_ms,
       seed=cfg.det_seed,
       crypto_key=cfg.det_crypto_key,
+      expected_strip_types=cfg.strip_types,
     )
     let handle = alloc_handle()
     let env = session_envelope(handle, sess, sess.current_result())

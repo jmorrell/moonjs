@@ -64,7 +64,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "npm run test:ts",
     "test:moon": "moon test packages/unorm packages/js --target wasm-gc && moon test packages/unorm packages/js --target native",
-    "test:ts": "node tests/security.test.mjs && node tests/resumable.test.mjs && node tests/intl.test.mjs && node tests/web-globals.test.mjs",
+    "test:ts": "node tests/security.test.mjs && node tests/resumable.test.mjs && node tests/intl.test.mjs && node tests/web-globals.test.mjs && node tests/strip-types.test.mjs",
     "test:browser": "node tests/browser.test.mjs",
     "test:workers": "node tests/workers.test.mjs",
     "fuzz": "./fuzz/run.sh"

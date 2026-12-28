@@ -103,6 +103,18 @@ fn assign_inner(p : Parser) -> UInt32 raise Bad {
             first_func,
             base,
           )
+        } else if p.options.strip_types &&
+          (p.tok.kind == T_LT || p.tok.kind == T_LPAREN) &&
+          ts_is_arrow_start(p, from, p.tok.kind == T_LT) {
+          return ts_arrow(
+            p,
+            true,
+            p.tok.kind == T_LT,
+            from,
+            first_ref,
+            first_scope,
+            first_func,
+          )
         } else if p.tok.kind == T_LPAREN {
           let base = p.tmp.length()
           arguments(p)
@@ -151,6 +163,21 @@ fn assign_inner(p : Parser) -> UInt32 raise Bad {
       }
       left = postfix(p, left)
     }
+  } else if p.options.strip_types &&
+    (p.tok.kind == T_LT ||
+    (p.tok.kind == T_LPAREN && ts_is_arrow_start(p, from, false))) {
+    let first_ref = ref_count(p)
+    let first_scope = scope_count(p)
+    let first_func = func_count(p)
+    return ts_arrow(
+      p,
+      false,
+      p.tok.kind == T_LT,
+      from,
+      first_ref,
+      first_scope,
+      first_func,
+    )
   } else if p.tok.kind == T_LPAREN {
     left = paren(p, true)
     let ln = p.nodes[left.reinterpret_as_int()]
@@ -165,7 +192,7 @@ fn assign_inner(p : Parser) -> UInt32 raise Bad {
     return left
   }
   let whole = left
-  if prec_table[p.tok.kind] != 0 {
+  if binary_prec(p) != 0 {
     left = binary(p, left, 0)
   }
   if p.tok.kind == T_QUESTION {
@@ -192,7 +219,10 @@ fn conditional(p : Parser, test_ : UInt32) -> UInt32 raise Bad {
   next_token(p)
   let no_in = p.cx.no_in
   p.cx.no_in = false
+  let prev_cond = p.cond_yes
+  p.cond_yes = p.tok.from
   let yes = assign(p)
+  p.cond_yes = prev_cond
   p.cx.no_in = no_in
   expect(p, T_COLON)
   let no = assign(p)
@@ -285,22 +315,46 @@ fn yield_expression(p : Parser) -> UInt32 raise Bad {
 }
 
 ///|
+fn binary_prec(p : Parser) -> Int {
+  let prec = prec_table[p.tok.kind]
+  if prec != 0 {
+    return prec
+  }
+  if p.options.strip_types &&
+    !p.tok.nl &&
+    (at_word(p, N_AS) || at_ts_word(p, b"satisfies")) {
+    return 8
+  }
+  0
+}
+
+///|
 /// Binary operators that bind tighter than `min`, with `left` read already.
 fn binary(p : Parser, first : UInt32, min : Int) -> UInt32 raise Bad {
   let mut left = first
   while true {
     let kind = p.tok.kind
-    let prec = prec_table[kind]
+    let prec = binary_prec(p)
     if prec <= min || (kind == K_IN && p.cx.no_in) {
       return left
     }
     if p.cover_err != NIL {
       raise cover_fault(p)
     }
+    if p.options.strip_types && kind == T_NAME {
+      let is_as = p.tok.val == N_AS
+      next_token(p)
+      if is_as && p.tok.kind == K_CONST {
+        next_token(p)
+      } else {
+        ts_skip_type(p)
+      }
+      continue
+    }
     let pos = p.tok.from
     next_token(p)
     let mut right = unary(p, prec)
-    let next = prec_table[p.tok.kind]
+    let next = binary_prec(p)
     if next > prec {
       deeper(p)
       right = binary(p, right, prec)
@@ -505,7 +559,8 @@ fn await_expression(p : Parser) -> UInt32 raise Bad {
 ///|
 /// All suffixes start in one short range of the token table.
 fn postfix(p : Parser, e : UInt32) -> UInt32 raise Bad {
-  if p.tok.kind < T_LPAREN || p.tok.kind > T_BACKTICK {
+  if (p.tok.kind < T_LPAREN || p.tok.kind > T_BACKTICK) &&
+    !(p.options.strip_types && ts_at_lt(p)) {
     return e
   }
   let s = suffix(p, e, true)
@@ -554,6 +609,12 @@ fn suffix(p : Parser, first : UInt32, calls : Bool) -> UInt32 raise Bad {
       }
       chained = true
       next_token(p)
+      if p.options.strip_types && ts_at_lt(p) {
+        ts_skip_type_args(p)
+        if p.tok.kind != T_LPAREN {
+          raise unexpected(p)
+        }
+      }
       if p.tok.kind == T_LPAREN {
         e = call(p, e, F_OPTIONAL)
       } else if p.tok.kind == T_LBRACK {
@@ -568,6 +629,12 @@ fn suffix(p : Parser, first : UInt32, calls : Bool) -> UInt32 raise Bad {
       let pos = p.nodes[e.reinterpret_as_int()].pos
       let t = template(p, true)
       e = add(p, Op::Tagged, 0, e, t, 0U, pos)
+    } else if p.options.strip_types && kind == T_NOT && !p.tok.nl {
+      next_token(p)
+    } else if p.options.strip_types &&
+      ts_at_lt(p) &&
+      ts_try_suffix_type_args(p, calls) {
+      continue
     } else {
       if !chained {
         return e
@@ -1118,7 +1185,8 @@ fn object_literal(p : Parser) -> UInt32 raise Bad {
           name <= N_SET &&
           name != N_OF &&
           !esc &&
-          !ends_name(p.tok.kind) {
+          !ends_name(p.tok.kind) &&
+          !(p.options.strip_types && p.tok.kind == T_LT) {
           if name == N_ASYNC {
             if p.tok.nl {
               raise unexpected(p)
@@ -1141,9 +1209,13 @@ fn object_literal(p : Parser) -> UInt32 raise Bad {
       }
       let computed : UInt16 = if key.computed { F_COMPUTED } else { 0 }
       let prop = if p.tok.kind == T_LPAREN ||
+        (p.options.strip_types && p.tok.kind == T_LT) ||
         is_async ||
         is_generator ||
         accessor != 0 {
+        if p.options.strip_types && p.tok.kind == T_LT {
+          ts_skip_type_params(p)
+        }
         let fk = if accessor == F_GETTER {
           FuncKind::Getter
         } else if accessor == F_SETTER {

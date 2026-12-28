@@ -273,6 +273,7 @@ fn make_stub_program(
     body: 0U,
     strict,
     is_module: false,
+    strip_types: false,
     has_top_await: false,
     requests: [],
     imports: [],

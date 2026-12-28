@@ -56,6 +56,11 @@ fn Runtime::direct_eval(
     no_arguments: kind == @parse.FuncKind::FieldInit ||
     kind == @parse.FuncKind::StaticBlock,
     private_names,
+    strip_types: if tree.nodes.is_empty() {
+      self.strip_types
+    } else {
+      tree.strip_types
+    },
   }
   let receiver = self.stack[u32i(frame.base + 2U)]
   self.evaluate_string(

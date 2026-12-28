@@ -1053,13 +1053,14 @@ fn[T] Runtime::eval_rooted(
   self : Runtime,
   source : String,
   name : String,
+  strip_types : Bool,
   finish : (Value) -> T raise Throw,
 ) -> T raise JsError {
   if self.disposed {
     raise JsError(message="Runtime disposed", terminated=true)
   }
   try {
-    let v = self.eval_script(source, name)
+    let v = self.eval_script(source, name, strip_types~)
     let out = self.with_root(v, (root) => {
       self.run_jobs()
       finish(self.rooted(root))
@@ -1112,8 +1113,9 @@ pub fn Runtime::eval(
   self : Runtime,
   source : String,
   name? : String = "<eval>",
+  strip_types? : Bool = self.strip_types,
 ) -> JsValue raise JsError {
-  self.eval_rooted(source, name, (cur) => self.to_js_value_eval(cur))
+  self.eval_rooted(source, name, strip_types, (cur) => self.to_js_value_eval(cur))
 }
 
 ///|
@@ -1130,9 +1132,10 @@ pub fn Runtime::eval_async_start(
   self : Runtime,
   source : String,
   name? : String = "<eval>",
+  strip_types? : Bool = self.strip_types,
 ) -> JsValue? raise JsError {
   self.async_result = val_undefined
-  self.eval_rooted(source, name, (cur) => self.unwrap_completion(cur, true))
+  self.eval_rooted(source, name, strip_types, (cur) => self.unwrap_completion(cur, true))
 }
 
 ///|
@@ -1189,8 +1192,9 @@ pub fn Runtime::eval_to_string(
   self : Runtime,
   source : String,
   name? : String = "<eval>",
+  strip_types? : Bool = self.strip_types,
 ) -> String raise JsError {
-  self.eval_rooted(source, name, (cur) => self.to_text(cur))
+  self.eval_rooted(source, name, strip_types, (cur) => self.to_text(cur))
 }
 
 ///|
@@ -1211,13 +1215,14 @@ struct CompiledScript {
 pub fn compile_script(
   source : String,
   name? : String = "<script>",
+  strip_types? : Bool = false,
 ) -> CompiledScript raise JsError {
   let bytes = string_to_wtf8_bytes(source)
   let tree = try {
     @parse.parse(
       bytes,
       @parse.Goal::Script,
-      @parse.Options::new(web_compat=true),
+      @parse.Options::new(web_compat=true, strip_types~),
     )
   } catch {
     @parse.SyntaxError(message~, ..) =>

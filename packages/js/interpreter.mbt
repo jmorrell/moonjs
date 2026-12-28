@@ -15,13 +15,14 @@ pub fn Runtime::eval_script(
   self : Runtime,
   source : String,
   name : String,
+  strip_types? : Bool = self.strip_types,
 ) -> Value raise Throw {
   self.poll()
   let bytes = string_to_wtf8_bytes(source)
   let tree = self.parse_source(
     bytes,
     @parse.Goal::Script,
-    @parse.Options::default(),
+    @parse.Options::new(strip_types~),
     name,
     with_source_error=true,
   )

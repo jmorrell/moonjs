@@ -37,6 +37,12 @@ fn statement_inner(p : Parser, decl : Bool) -> UInt32 raise Bad {
     }
     return class_decl(p, false)
   }
+  if p.options.strip_types {
+    match ts_try_statement(p, decl) {
+      Some(s) => return s
+      None => ()
+    }
+  }
   if k == T_NAME {
     if at_word(p, N_ASYNC) {
       let t = peek(p)
@@ -354,6 +360,9 @@ fn try_stmt(p : Parser) -> UInt32 raise Bad {
       sid = open_scope(p, ScopeKind::Catch)
       let first = p.bindings.length()
       param = binding_target(p, B_CATCH)
+      if p.options.strip_types && p.tok.kind == T_COLON {
+        ts_skip_type_annotation(p)
+      }
       if p.nodes[param.reinterpret_as_int()].op != Op::Ident {
         for b in first..<p.bindings.length() {
           if p.bindings[b].scope == sid {
@@ -449,6 +458,17 @@ fn variables(p : Parser, d : UInt32, head : Bool) -> UInt32 raise Bad {
       raise unexpected(p)
     }
     let pat = binding_target(p, kind)
+    if p.options.strip_types {
+      if p.nodes[pat.reinterpret_as_int()].op == Op::Ident &&
+        !p.tok.nl &&
+        p.tok.kind == T_NOT &&
+        peek(p).kind == T_COLON {
+        next_token(p)
+      }
+      if p.tok.kind == T_COLON {
+        ts_skip_type_annotation(p)
+      }
+    }
     let mut init = NIL
     if eat(p, T_ASSIGN) {
       init = assign(p)

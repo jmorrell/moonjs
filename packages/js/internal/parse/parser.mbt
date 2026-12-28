@@ -34,6 +34,8 @@ pub(all) struct Options {
   mut regex_budget : UInt64
   /// Accumulator for RegExp literal validation work consumed during parsing.
   mut regex_work : UInt64
+  /// Opt-in erasable TypeScript syntax stripping directly during parsing.
+  mut strip_types : Bool
 }
 
 ///|
@@ -51,6 +53,7 @@ pub fn Options::new(
   max_nodes? : Int = 0,
   regex_budget? : UInt64 = 0UL,
   regex_work? : UInt64 = 0UL,
+  strip_types? : Bool = false,
 ) -> Options {
   {
     web_compat,
@@ -66,6 +69,7 @@ pub fn Options::new(
     max_nodes,
     regex_budget,
     regex_work,
+    strip_types,
   }
 }
 
@@ -203,6 +207,10 @@ priv struct Parser {
   undo : Undo
   /// Replaying, a function ended with other numbers than the first time.
   mut astray : Bool
+  // parser_ts.mbt
+  mut cond_yes : UInt32
+  mut ts_no_gt_before : Int
+  mut ts_no_arrow_before : Int
 }
 
 ///|
@@ -407,6 +415,9 @@ fn new_parser(src : Array[Byte], goal : Goal, options : Options) -> Parser {
     cur_bindings: 0U,
     undo: Undo::empty(),
     astray: false,
+    cond_yes: NIL,
+    ts_no_gt_before: 0,
+    ts_no_arrow_before: 0,
   }
   seed(p)
   p.lists.push(0U)
@@ -472,6 +483,7 @@ fn finish(p : Parser) -> Program {
     body,
     strict,
     is_module,
+    strip_types: p.options.strip_types,
     has_top_await,
     requests: p.requests,
     imports: p.imports,
@@ -821,14 +833,32 @@ fn function_rest(
   p.cx.in_params = true
   let params_at = p.tok.from
   next_token(p)
+  // TypeScript fake `this: Context` first parameter (erased completely from runtime params)
+  if p.options.strip_types &&
+    p.tok.kind == K_THIS &&
+    kind != FuncKind::ClassConstructor &&
+    kind != FuncKind::DerivedConstructor {
+    next_token(p)
+    if p.tok.kind == T_COLON {
+      ts_skip_type_annotation(p)
+    }
+    if p.tok.kind == T_COMMA {
+      next_token(p)
+    } else if p.tok.kind != T_RPAREN {
+      raise unexpected(p)
+    }
+  }
   let base = p.tmp.length()
   let mut simple = true
   let mut arity = 0U
+  let is_ctor = kind == FuncKind::ClassConstructor ||
+    kind == FuncKind::DerivedConstructor
   while p.tok.kind != T_RPAREN {
     if p.tok.kind == T_ELLIPSIS {
       let pos = p.tok.from
       next_token(p)
       let target = binding_target(p, B_PARAM)
+      ts_opt_param_annotation(p)
       let rest = add(p, Op::PatRest, 0, target, 0U, 0U, pos)
       p.tmp.push(rest)
       simple = false
@@ -837,7 +867,14 @@ fn function_rest(
       }
       break
     }
-    let e = binding_element(p, B_PARAM)
+    if p.options.strip_types && is_ctor && ts_is_ctor_param_prop_modifier(p) {
+      raise ts_unsupported(p, p.tok.from, "constructor parameter properties")
+    }
+    let mut e = binding_target(p, B_PARAM)
+    ts_opt_param_annotation(p)
+    if p.tok.kind == T_ASSIGN {
+      e = with_default(p, e)
+    }
     p.tmp.push(e)
     let op = p.nodes[e.reinterpret_as_int()].op
     if op != Op::Ident {
@@ -878,6 +915,12 @@ fn function_rest(
   let params = list_from(p, base)
   p.cx.in_params = false
   next_token(p)
+  if p.options.strip_types &&
+    p.tok.kind == T_COLON &&
+    !is_ctor &&
+    kind != FuncKind::Setter {
+    ts_skip_return_type(p)
+  }
   if !simple {
     initialized(p, first_bind, p.bindings.length())
   }
@@ -1190,7 +1233,12 @@ fn arrow_rest(
     p.cx.in_loop = false
     p.cx.in_switch = false
     p.cx.labels = p.labels.length().reinterpret_as_uint()
+    let prev_cond = p.cond_yes
+    if p.options.strip_types && prev_cond == from {
+      p.cond_yes = p.tok.from
+    }
     body.list = assign(p)
+    p.cond_yes = prev_cond
   } else {
     let fs = if scope_count(p) == first_open + 1 && first_open == first_scope {
       scope_count(p)
@@ -1230,7 +1278,7 @@ fn function_expression(p : Parser, is_async : Bool, from : UInt32) -> UInt32 rai
   let is_generator = eat(p, T_MUL)
   let mut name = NIL
   let name_pos = p.tok.from
-  if p.tok.kind != T_LPAREN {
+  if p.tok.kind != T_LPAREN && !(p.options.strip_types && p.tok.kind == T_LT) {
     if p.tok.kind != T_NAME {
       raise unexpected(p)
     }
@@ -1245,6 +1293,9 @@ fn function_expression(p : Parser, is_async : Bool, from : UInt32) -> UInt32 rai
       p.cx = saved
     }
     next_token(p)
+  }
+  if p.options.strip_types && p.tok.kind == T_LT {
+    ts_skip_type_params(p)
   }
   let f = function_rest(
     p,
@@ -1276,8 +1327,16 @@ fn function_declaration(
       check_name(p, name, pos, true)
     }
     next_token(p)
-  } else if !is_default || p.tok.kind != T_LPAREN {
+  } else if !is_default ||
+    (p.tok.kind != T_LPAREN && !(p.options.strip_types && p.tok.kind == T_LT)) {
     raise unexpected(p)
+  }
+  if p.options.strip_types && ts_is_bodyless_signature(p) {
+    ts_skip_bodyless_signature(p)
+    return ts_empty(p, from)
+  }
+  if p.options.strip_types && p.tok.kind == T_LT {
+    ts_skip_type_params(p)
   }
   let r = add_ref(p, name)
   let ri = r.reinterpret_as_int()

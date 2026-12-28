@@ -438,6 +438,7 @@ priv struct ModuleMap {
   source_objects : Map[String, Value]
   binary : Map[String, Bytes]
   sources : Map[String, String]
+  strip_types_overrides : Map[String, Bool]
   parsed : Map[String, @parse.Program]
   mut dispatcher : UInt32
   mut resolver : ((String, String) -> String?)?
@@ -456,6 +457,7 @@ fn ModuleMap::new() -> ModuleMap {
     source_objects: Map([]),
     binary: Map([]),
     sources: Map([]),
+    strip_types_overrides: Map([]),
     parsed: Map([]),
     dispatcher: NIL,
     resolver: None,
@@ -471,6 +473,7 @@ struct Runtime {
   // Sandbox limits and host capability bridge
   mut limits : SandboxLimits
   web_globals : Bool
+  strip_types : Bool
   logs : Array[String]
   mut bypass_array_cap : Bool
   mut baseline_end : UInt32

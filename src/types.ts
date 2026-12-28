@@ -34,6 +34,8 @@ export interface SandboxOptions {
   intl?: IntlOption;
   /** Pure-data WinterCG Web Globals. Default: `true`. */
   webGlobals?: boolean;
+  /** Strip erasable TypeScript syntax directly in the parser. Default: `false`. */
+  stripTypes?: boolean;
   signal?: AbortSignal;
   checkCancelled?: () => boolean;
 }
@@ -76,6 +78,15 @@ export interface SandboxCreateOptions extends SandboxOptions {
   globals?: GlobalsMap;
 }
 
+export interface EvalOptions {
+  name?: string;
+  stripTypes?: boolean;
+}
+
+export interface AddModuleOptions {
+  stripTypes?: boolean;
+}
+
 export interface EvalResult {
   value: unknown;
   steps: number;
@@ -84,9 +95,9 @@ export interface EvalResult {
 }
 
 export interface LiveSandbox extends Disposable {
-  eval(source: string, name?: string): EvalResult;
-  evalAsync(source: string, name?: string): Promise<EvalResult>;
-  addModule(url: string, source: string): void;
+  eval(source: string, nameOrOptions?: string | EvalOptions): EvalResult;
+  evalAsync(source: string, nameOrOptions?: string | EvalOptions): Promise<EvalResult>;
+  addModule(url: string, source: string, options?: AddModuleOptions): void;
   setGlobal(name: string, value: unknown): void;
   defineHostFunction(name: string, fn: HostFn, arity?: number): void;
   setNowMs(ms: number): void;

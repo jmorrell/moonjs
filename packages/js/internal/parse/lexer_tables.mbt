@@ -236,6 +236,9 @@ const K_DO : Int = 81
 const K_ELSE : Int = 82
 
 ///|
+const K_ENUM : Int = 83
+
+///|
 const K_EXPORT : Int = 84
 
 ///|
@@ -321,7 +324,22 @@ const N_DEFAULT : UInt32 = 7U
 const N_THIS : UInt32 = 27U
 
 ///|
+const N_IMPLEMENTS : UInt32 = 36U
+
+///|
+const N_INTERFACE : UInt32 = 37U
+
+///|
 const N_LET : UInt32 = 38U
+
+///|
+const N_PRIVATE : UInt32 = 40U
+
+///|
+const N_PROTECTED : UInt32 = 41U
+
+///|
+const N_PUBLIC : UInt32 = 42U
 
 ///|
 const N_STATIC : UInt32 = 43U

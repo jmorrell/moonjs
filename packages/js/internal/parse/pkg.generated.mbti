@@ -367,9 +367,10 @@ pub(all) struct Options {
   mut max_nodes : Int32
   mut regex_budget : UInt64
   mut regex_work : UInt64
+  mut strip_types : Bool
 }
 pub fn Options::default() -> Self
-pub fn Options::new(web_compat? : Bool, dynamic_params_end? : Int32, lazy_parse? : Bool, strict? : Bool, direct? : Bool, new_target? : Bool, super_property? : Bool, super_call? : Bool, no_arguments? : Bool, private_names? : Array[String], max_nodes? : Int32, regex_budget? : UInt64, regex_work? : UInt64) -> Self
+pub fn Options::new(web_compat? : Bool, dynamic_params_end? : Int32, lazy_parse? : Bool, strict? : Bool, direct? : Bool, new_target? : Bool, super_property? : Bool, super_call? : Bool, no_arguments? : Bool, private_names? : Array[String], max_nodes? : Int32, regex_budget? : UInt64, regex_work? : UInt64, strip_types? : Bool) -> Self
 
 pub(all) struct Program {
   mut nodes : Array[Node]
@@ -386,6 +387,7 @@ pub(all) struct Program {
   mut body : UInt32
   strict : Bool
   is_module : Bool
+  strip_types : Bool
   has_top_await : Bool
   mut requests : Array[Request]
   mut imports : Array[ImportEntry]

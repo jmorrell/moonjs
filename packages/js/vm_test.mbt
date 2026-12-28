@@ -2767,3 +2767,174 @@ test "fuzz-regression: MSBC val_empty conversion recursion & malformed bytecode 
     }
   }
 }
+
+///|
+test "strip_types: runtime execution, `this` param erasure, exact line numbers, modules, and MJSN snapshot" {
+  // 1. Runtime execution of full erasable TypeScript + `this` param erasure + fn.length + arguments
+  let rt = @moonjs.Runtime::new(strip_types=true)
+  let src_core =
+    #|type Pair<A, B> = readonly [A, B];
+    #|interface Ctx { factor: number }
+    #|function scale(this: Ctx, a: number, b?: number, ...rest: readonly number[]): number {
+    #|  return this.factor * (a + (b ?? 0) + rest.reduce((s: number, x: number): number => s + x, 0)) + arguments.length * 1000;
+    #|}
+    #|function overload(x: string): number;
+    #|function overload(x: number): number;
+    #|function overload(x: string | number): number {
+    #|  return typeof x === "string" ? x.length : x * 2;
+    #|}
+    #|abstract class Counter<T extends number> {
+    #|  abstract step(): T;
+    #|  declare ghostField: string;
+    #|  public value: number = 0;
+    #|  [key: string]: unknown;
+    #|  protected bump(delta?: number): number {
+    #|    this.value += (delta ?? 1) as number;
+    #|    return this.value satisfies number;
+    #|  }
+    #|}
+    #|class StepCounter extends Counter<number> {
+    #|  override step(): number { return this.bump(5); }
+    #|}
+    #|const id = <T,>(x: T): T => x;
+    #|const c = new StepCounter();
+    #|const hasGhost = Object.hasOwn(c, "ghostField");
+    #|const p: Pair<number, number> = [scale.length, scale.call({ factor: 10 }, 2, 3, 4)] as const;
+    #|const d1 = (1 < 2 && 3 > 2) && (2 < 3 > 0);
+    #|const d2 = id<number>(7) + overload("abc") + overload(4) + c.step();
+    #|JSON.stringify({ p, hasGhost, d1, d2 });
+  let out = rt.eval(src_core)
+  // scale.length == 2 (this erased, a + b? counted, ...rest not counted)
+  // scale.call({factor:10}, 2, 3, 4) = 10*(2+3+4) + 3*1000 = 3090
+  // d2 = 7 + 3 + 8 + 5 = 23
+  assert_eq(
+    out,
+    @moonjs.JsValue::String(
+      "{\"p\":[2,3090],\"hasGhost\":false,\"d1\":true,\"d2\":23}",
+    ),
+  )
+
+  // 2. Exact line numbers preserved in Error().stack despite multi-line type declarations!
+  let src_stack =
+    #|type MultiLine = {
+    #|  a: string;
+    #|  b: number;
+    #|};
+    #|interface Another {
+    #|  x: boolean;
+    #|}
+    #|function boom(arg: MultiLine): never {
+    #|  throw new Error("kaboom");
+    #|}
+    #|let caught = "";
+    #|try {
+    #|  boom({ a: "hi", b: 1 });
+    #|} catch (e: unknown) {
+    #|  caught = (e as Error).stack!;
+    #|}
+    #|caught;
+  let stack = rt.eval(src_stack, name="demo.ts")
+  match stack {
+    @moonjs.JsValue::String(s) => assert_true(s.contains("demo.ts:9:"))
+    _ => fail("expected stack string")
+  }
+
+  // 3. eval() and new Function() honor strip_types on TS runtime
+  assert_eq(
+    rt.eval("eval('const x: number = 40; (x + 2) as number')"),
+    @moonjs.JsValue::Number(42.0),
+  )
+  assert_eq(
+    rt.eval("(new Function('a: number', 'b: number', 'return (a + b) as number'))(20, 22)"),
+    @moonjs.JsValue::Number(42.0),
+  )
+
+  // 4. ES modules with `import type` (missing module never loaded!) & `export type`
+  let rt_mod = @moonjs.Runtime::new(strip_types=true)
+  let mod_math =
+    #|export type Num = number;
+    #|export const add = (a: Num, b: Num): Num => a + b;
+  let mod_main =
+    #|import type { DoesNotExist } from "mod:never-loaded.ts";
+    #|import { type Num, add } from "mod:math.ts";
+    #|export type Result = { total: Num; ghost?: DoesNotExist };
+    #|export const total: Num = add(19, 23);
+  rt_mod.add_module_source("mod:math.ts", mod_math)
+  rt_mod.add_module_source("mod:main.ts", mod_main)
+  let p = rt_mod.eval_async_start(
+    "import('mod:main.ts').then((m: { total: number }) => m.total)",
+  )
+  assert_eq(p, Some(@moonjs.JsValue::Number(42.0)))
+  rt_mod.dispose()
+
+  // 5. Plain JS runtime rejects TS syntax by default (`strip_types=false`)
+  let rt_js = @moonjs.Runtime::new()
+  let rejected = try {
+    let _ = rt_js.eval("const x: number = 1; x")
+    false
+  } catch {
+    @moonjs.JsError(..) => true
+  }
+  assert_true(rejected)
+  rt_js.dispose()
+  rt.dispose()
+
+  // 6. Resumable SandboxSession with strip_types=true pauses, serializes MJSN v1, and resumes!
+  //    (a) Typical TS approval pause stays ~358 B (zero snapshot overhead from strip_types flag bit)
+  let ns_app : Map[String, Array[(String, Int)]] = Map([("tools", [("approve", 1)])])
+  let sa1 = @moonjs.SandboxSession::new(namespaces=ns_app, strip_types=true)
+  let sa_src =
+    #|type Outcome = "shipped" | "cancelled";
+    #|const ok = (await tools.approve("deploy")) as boolean;
+    #|return (ok ? "shipped" : "cancelled") satisfies Outcome;
+  let _ = sa1.start(sa_src)
+  let snap_small = sa1.to_bytes()
+  assert_true(snap_small.length() <= 400)
+  sa1.dispose()
+
+  //    (b) TS snapshot using eval() preserves strip_types=true across pause & restore
+  let ns : Map[String, Array[(String, Int)]] = Map([("tools", [("fetch", 1)])])
+  let s1 = @moonjs.SandboxSession::new(namespaces=ns, strip_types=true)
+  let src_snap =
+    #|interface Reply { score: number }
+    #|const reply = (await tools.fetch("item-1")) as Reply;
+    #|return eval(`const bonus: number = 10; (${reply.score} + bonus) as number`);
+  let r1 = s1.start(src_snap)
+  let call_id = match r1 {
+    @moonjs.SandboxStepResult::Suspended(calls, _, _) => {
+      assert_eq(calls.length(), 1)
+      calls[0].promise_id
+    }
+    _ => fail("expected suspended session")
+  }
+  let snap = s1.to_bytes()
+  assert_true(snap.length() <= 800)
+  s1.dispose()
+
+  // Restore without specifying expected_strip_types -> inherits strip_types=true from MJSN flag!
+  let s2 = @moonjs.SandboxSession::from_bytes(snap)
+  let reply_map : Map[String, @moonjs.JsValue] = Map([
+    ("score", @moonjs.JsValue::Number(32.0)),
+  ])
+  let r2 = s2.step([
+    @moonjs.HostCallResolution::ok(call_id, @moonjs.JsValue::Object(reply_map)),
+  ])
+  match r2 {
+    @moonjs.SandboxStepResult::Completed(v, _, _) =>
+      assert_eq(v, @moonjs.JsValue::Number(42.0))
+    _ => fail("expected completed session after TS snapshot restore")
+  }
+  s2.dispose()
+
+  // Mismatched expected_strip_types must reject snapshot cleanly
+  let mismatch = try {
+    let _ = @moonjs.SandboxSession::from_bytes(
+      snap,
+      expected_strip_types=Some(false),
+    )
+    false
+  } catch {
+    @moonjs.JsError(message~, ..) => message.contains("stripTypes")
+  }
+  assert_true(mismatch)
+}

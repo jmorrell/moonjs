@@ -573,6 +573,7 @@ pub(all) struct Program {
   mut body : UInt32
   strict : Bool
   is_module : Bool
+  strip_types : Bool
   has_top_await : Bool
   mut requests : Array[Request]
   mut imports : Array[ImportEntry]

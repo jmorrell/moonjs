@@ -390,7 +390,11 @@ pub fn reparse(t : Program, f : UInt32) -> Undo? {
     } else {
       Goal::Script
     },
-    options: Options::new(web_compat=true),
+    options: Options::new(
+      web_compat=true,
+      strip_types=t.strip_types,
+      regex_budget=32_000_000UL,
+    ),
     depth: 0U,
     cover_err: NIL,
     cover_proto: false,
@@ -444,6 +448,9 @@ pub fn reparse(t : Program, f : UInt32) -> Undo? {
     cur_bindings: span.first.bindings,
     undo,
     astray: false,
+    cond_yes: NIL,
+    ts_no_gt_before: 0,
+    ts_no_arrow_before: 0,
   }
   let done_pos = try {
     scan(p)

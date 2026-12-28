@@ -6,12 +6,14 @@ import { hostV8IntlCall, safeErrorMessage, type IntlProvider } from "./intl.js";
 import {
   DEFAULT_LIMITS,
   SandboxError,
+  type AddModuleOptions,
   type BinaryInput,
   type CapabilitiesSpec,
   type DeterminismOptions,
   type EncodeBudgetLimits,
   type Engine,
   type EngineConstructor,
+  type EvalOptions,
   type EvalResult,
   type GlobalsMap,
   type HostCallResolution,
@@ -62,6 +64,7 @@ interface NormalizedOptions {
   defaultTimeZone: string;
   intlProvider: IntlProvider | null;
   webGlobals: boolean | undefined;
+  stripTypes: boolean | undefined;
   signal: AbortSignal | null;
   checkCancelled: (() => boolean) | null;
   nowMs: number | undefined;
@@ -198,6 +201,8 @@ function normalizeOptions(options: SandboxOptions, isRestore: boolean): Normaliz
   const { enableHostIntl, defaultTimeZone, intlProvider } = normalizeIntlOption(options.intl);
   const webGlobals =
     options.webGlobals !== undefined ? Boolean(options.webGlobals) : isRestore ? undefined : true;
+  const stripTypes =
+    options.stripTypes !== undefined ? Boolean(options.stripTypes) : undefined;
 
   let nowMs: number | undefined;
   let seed: bigint | undefined;
@@ -235,6 +240,7 @@ function normalizeOptions(options: SandboxOptions, isRestore: boolean): Normaliz
     defaultTimeZone,
     intlProvider,
     webGlobals,
+    stripTypes,
     signal,
     checkCancelled,
     nowMs,
@@ -328,6 +334,7 @@ function buildSessionWireConfig(
   };
   if (name !== undefined) cfg.name = String(name);
   if (norm.webGlobals !== undefined) cfg.webGlobals = norm.webGlobals;
+  if (norm.stripTypes !== undefined) cfg.stripTypes = norm.stripTypes;
   if (norm.nowMs !== undefined || norm.seed !== undefined || norm.cryptoKeyB64 !== undefined) {
     const det: Record<string, unknown> = {};
     if (norm.nowMs !== undefined) det.nowMs = norm.nowMs;
@@ -355,6 +362,7 @@ interface WasmExports {
     maxPendingPromises: number,
     maxValueDepth: number,
     webGlobals: number,
+    stripTypes: number,
   ): number;
   sandbox_destroy(handle: number): void;
   sandbox_live_count(): number;
@@ -367,7 +375,7 @@ interface WasmExports {
     arity: number,
   ): void;
   sandbox_set_global_json(handle: number, name: string, valueJson: string): string;
-  sandbox_add_module(handle: number, url: string, source: string): void;
+  sandbox_add_module(handle: number, url: string, source: string, stripTypesMode: number): void;
   sandbox_init_now_ms(handle: number, ms: number): void;
   sandbox_set_now_ms(handle: number, ms: number): void;
   sandbox_set_random_seed(handle: number, lo: number, hi: number): void;
@@ -376,8 +384,13 @@ interface WasmExports {
   sandbox_collect(handle: number): void;
   sandbox_logs(handle: number): string;
   sandbox_clear_logs(handle: number): void;
-  sandbox_eval(handle: number, source: string, name: string): string;
-  sandbox_eval_async_start(handle: number, source: string, name: string): string;
+  sandbox_eval(handle: number, source: string, name: string, stripTypesMode: number): string;
+  sandbox_eval_async_start(
+    handle: number,
+    source: string,
+    name: string,
+    stripTypesMode: number,
+  ): string;
   sandbox_eval_async_finish(handle: number): string;
   sandbox_resolve_pending(handle: number, token: number, valueJson: string): string;
   sandbox_reject_pending(handle: number, token: number, message: string): string;
@@ -456,6 +469,28 @@ function makeLiveHostContext(norm: NormalizedOptions, hostFns: Map<string, HostF
 // LiveSandbox Implementation
 // ============================================================================
 
+function isTsModuleUrl(url: string): boolean {
+  const q = url.search(/[?#]/);
+  const base = q >= 0 ? url.slice(0, q) : url;
+  return base.endsWith(".ts") || base.endsWith(".mts");
+}
+
+function normalizeEvalArgs(nameOrOptions?: string | EvalOptions): {
+  name: string;
+  stripTypesMode: number;
+} {
+  if (typeof nameOrOptions === "string") {
+    return { name: nameOrOptions, stripTypesMode: -1 };
+  }
+  if (nameOrOptions && typeof nameOrOptions === "object") {
+    const name = nameOrOptions.name !== undefined ? String(nameOrOptions.name) : "<sandbox>";
+    const stripTypesMode =
+      nameOrOptions.stripTypes === undefined ? -1 : nameOrOptions.stripTypes ? 1 : 0;
+    return { name, stripTypesMode };
+  }
+  return { name: "<sandbox>", stripTypesMode: -1 };
+}
+
 interface ParsedLiveEnvelope {
   pendingResult: boolean;
   pending: number;
@@ -510,9 +545,19 @@ class LiveSandboxImpl implements LiveSandbox {
     });
   }
 
-  addModule(url: string, source: string): void {
+  addModule(url: string, source: string, options?: AddModuleOptions): void {
+    const stripTypesMode =
+      options?.stripTypes !== undefined
+        ? options.stripTypes
+          ? 1
+          : 0
+        : this.#ctx.norm.stripTypes === undefined && isTsModuleUrl(url)
+          ? 1
+          : -1;
     this.#withBusy(() => {
-      this.#callWasm(() => this.#exports.sandbox_add_module(this.#handle, url, source));
+      this.#callWasm(() =>
+        this.#exports.sandbox_add_module(this.#handle, url, source, stripTypesMode),
+      );
     });
   }
 
@@ -545,11 +590,14 @@ class LiveSandboxImpl implements LiveSandbox {
     });
   }
 
-  eval(source: string, name = "<sandbox>"): EvalResult {
+  eval(source: string, nameOrOptions?: string | EvalOptions): EvalResult {
+    const { name, stripTypesMode } = normalizeEvalArgs(nameOrOptions);
     return this.#withBusy(() => {
       this.#ctx.turnGen++;
       try {
-        const raw = this.#callWasm(() => this.#exports.sandbox_eval(this.#handle, source, name));
+        const raw = this.#callWasm(() =>
+          this.#exports.sandbox_eval(this.#handle, source, name, stripTypesMode),
+        );
         this.#ensureAlive();
         const res = this.#parseEnvelope(raw);
         return { value: res.value, steps: res.steps, heap: res.heap, logs: res.logs };
@@ -560,7 +608,8 @@ class LiveSandboxImpl implements LiveSandbox {
     });
   }
 
-  async evalAsync(source: string, name = "<sandbox>"): Promise<EvalResult> {
+  async evalAsync(source: string, nameOrOptions?: string | EvalOptions): Promise<EvalResult> {
+    const { name, stripTypesMode } = normalizeEvalArgs(nameOrOptions);
     this.#ensureIdle();
     const signal = this.#ctx.norm.signal;
     if (signal?.aborted) throw new SandboxError("Execution cancelled", { terminated: true });
@@ -581,7 +630,7 @@ class LiveSandboxImpl implements LiveSandbox {
       }
 
       const startRaw = this.#callWasm(() =>
-        this.#exports.sandbox_eval_async_start(this.#handle, source, name),
+        this.#exports.sandbox_eval_async_start(this.#handle, source, name, stripTypesMode),
       );
       this.#ensureAlive();
       let result = this.#parseEnvelope(startRaw, true);
@@ -1097,6 +1146,7 @@ class EngineImpl implements Engine {
         lim.maxPendingPromises,
         lim.maxValueDepth,
         norm.webGlobals ? 1 : 0,
+        norm.stripTypes ? 1 : 0,
       );
     } catch (err) {
       ctx.disposed = true;

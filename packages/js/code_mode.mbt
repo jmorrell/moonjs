@@ -261,8 +261,9 @@ pub fn SandboxSession::new(
   bridge? : &JsHostBridge = NoopHostBridge::new(),
   web_globals? : Bool = true,
   crypto_key? : Bytes? = None,
+  strip_types? : Bool = false,
 ) -> SandboxSession {
-  let rt = Runtime::new(limits~, bridge~, web_globals~)
+  let rt = Runtime::new(limits~, bridge~, web_globals~, strip_types~)
   let norm_ns = normalize_namespaces(namespaces)
   let state : SessionState = {
     methods: [],
@@ -474,9 +475,10 @@ fn Runtime::compile_code_mode_source(
   self : Runtime,
   source : String,
   name : String,
+  strip_types : Bool,
 ) -> CompiledScript raise Throw {
   let bytes = string_to_wtf8_bytes(source)
-  let opts = @parse.Options::new(web_compat=true)
+  let opts = @parse.Options::new(web_compat=true, strip_types~)
   let direct : Result[@parse.Program, Throw] = try {
     Ok(self.parse_source(bytes[:], @parse.Goal::Script, opts, name))
   } catch {
@@ -530,6 +532,7 @@ pub fn SandboxSession::start(
   self : SandboxSession,
   source : String,
   name? : String = "<sandbox>",
+  strip_types? : Bool = self.rt.strip_types,
 ) -> SandboxStepResult {
   if self.rt.disposed {
     return SandboxStepResult::Failed(
@@ -551,7 +554,7 @@ pub fn SandboxSession::start(
   self.state.in_turn = true
   let run_res : Result[SandboxStepResult, Throw] = try {
     self.rt.poll()
-    let compiled = self.rt.compile_code_mode_source(source, name)
+    let compiled = self.rt.compile_code_mode_source(source, name, strip_types)
     let v = self.rt.eval_compiled(compiled)
     let out = self.rt.with_root(v, (root) => {
       self.rt.run_jobs()

@@ -171,7 +171,7 @@ fn Runtime::shadow_call(
     let tree = self.parse_source(
       source,
       @parse.Goal::Eval,
-      @parse.Options::default(),
+      @parse.Options::new(strip_types=self.strip_types),
       "<ShadowRealm>",
     )
     self.realm = realm

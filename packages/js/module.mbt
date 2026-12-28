@@ -35,6 +35,7 @@ pub fn Runtime::add_module_source(
   self : Runtime,
   url : String,
   source : String,
+  strip_types? : Bool? = None,
 ) -> Unit {
   let prev = match self.modules.sources.get(url) {
     Some(old) => (old.length() + url.length()).to_uint64() * 2UL
@@ -43,6 +44,10 @@ pub fn Runtime::add_module_source(
   let next = (source.length() + url.length()).to_uint64() * 2UL
   self.adjust_module_bytes(prev, next)
   self.modules.sources.set(url, source)
+  match strip_types {
+    Some(v) => self.modules.strip_types_overrides.set(url, v)
+    None => self.modules.strip_types_overrides.remove(url)
+  }
 }
 
 ///|
@@ -117,13 +122,14 @@ pub fn Runtime::set_dynamic_import_loader(
 pub fn Runtime::parse_module_requests(
   self : Runtime,
   source : String,
+  strip_types? : Bool = self.strip_types,
 ) -> Array[(String, Bool)] {
   let bytes = string_to_wtf8_bytes(source)
   let tree = try {
     self.parse_source(
       bytes,
       @parse.Goal::Module,
-      @parse.Options::default(),
+      @parse.Options::new(strip_types~),
       "<module-scan>",
       with_source_error=false,
     )
@@ -214,8 +220,13 @@ pub fn Runtime::run_module(
   source : String,
   url : String,
   inline? : Bool = false,
+  strip_types? : Bool? = None,
 ) -> Value raise Throw {
   self.poll()
+  match strip_types {
+    Some(v) => self.modules.strip_types_overrides.set(url, v)
+    None => self.modules.strip_types_overrides.remove(url)
+  }
   let id = self.load_graph(url, false, Some(source), inline)
   self.evaluate_graph(id)
 }
@@ -451,10 +462,14 @@ fn Runtime::parse_module(
   } else {
     string_to_wtf8_bytes(src)
   }
+  let strip_types = match self.modules.strip_types_overrides.get(url) {
+    Some(v) => v
+    None => self.strip_types
+  }
   let tree = self.parse_source(
     bytes,
     @parse.Goal::Module,
-    @parse.Options::default(),
+    @parse.Options::new(strip_types~),
     url,
     with_source_error=true,
   )
