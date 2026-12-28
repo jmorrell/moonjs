@@ -30,24 +30,24 @@ const KEPT_LONGER : Byte = b'\x03'
 
 ///|
 /// Working memory of a search. Reuse one to save allocations; it holds nothing between searches.
-pub struct Scratch {
-  priv mut regs : Array[UInt32]
-  priv mut stack_kind : Array[Byte]
-  priv mut stack_pc : Array[UInt32]
-  priv mut stack_a : Array[UInt32]
-  priv mut stack_b : Array[UInt32]
+struct Scratch {
+  mut regs : Array[UInt32]
+  mut stack_kind : Array[Byte]
+  mut stack_pc : Array[UInt32]
+  mut stack_a : Array[UInt32]
+  mut stack_b : Array[UInt32]
   /// One bit for each state entered, when `memo`.
-  priv mut seen : Array[UInt64]
-  priv mut memo : Bool
+  mut seen : Array[UInt64]
+  mut memo : Bool
   /// The start of the search, and positions from there on.
-  priv mut base : UInt64
-  priv mut span : UInt64
+  mut base : UInt64
+  mut span : UInt64
   /// Steps not yet given to `attempt`.
-  priv mut left : UInt64
-  priv mut fuel : Int64
-  priv mut full : Bool
-  priv mut max_stack : Int
-  priv mut max_seen : UInt64
+  mut left : UInt64
+  mut fuel : Int64
+  mut full : Bool
+  mut max_stack : Int
+  mut max_seen : UInt64
 }
 
 ///|

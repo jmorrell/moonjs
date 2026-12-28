@@ -99,9 +99,9 @@ priv struct SessionState {
 /// Resumable "Code Mode" sandbox session supporting concurrent async host-call
 /// batching (`Promise.all`), `console` log capture, structured `unhandledRejections`,
 /// deterministic replay, and binary live VM snapshots (`MJSN` v1).
-pub struct SandboxSession {
-  priv rt : Runtime
-  priv state : SessionState
+struct SandboxSession {
+  rt : Runtime
+  state : SessionState
 }
 
 ///|

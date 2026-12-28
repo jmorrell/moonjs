@@ -467,133 +467,133 @@ fn ModuleMap::new() -> ModuleMap {
 
 ///|
 /// Sandboxed ECMAScript virtual machine runtime.
-pub struct Runtime {
+struct Runtime {
   // Sandbox limits and host capability bridge
-  priv mut limits : SandboxLimits
-  priv web_globals : Bool
-  priv logs : Array[String]
-  priv mut bypass_array_cap : Bool
-  priv mut baseline_end : UInt32
-  priv host_bridge : &JsHostBridge
-  priv mut host_mod : UInt32
-  priv host_fn_names : Array[String]
-  priv host_pending : Map[Int, Value]
-  priv mut pending_promises : Int
-  priv mut pending_reactions : Int
-  priv mut steps_executed : UInt64
-  priv mut steps_remaining : UInt64
-  priv mut fuel_granted : Int
-  priv mut termination_reason : String
+  mut limits : SandboxLimits
+  web_globals : Bool
+  logs : Array[String]
+  mut bypass_array_cap : Bool
+  mut baseline_end : UInt32
+  host_bridge : &JsHostBridge
+  mut host_mod : UInt32
+  host_fn_names : Array[String]
+  host_pending : Map[Int, Value]
+  mut pending_promises : Int
+  mut pending_reactions : Int
+  mut steps_executed : UInt64
+  mut steps_remaining : UInt64
+  mut fuel_granted : Int
+  mut termination_reason : String
 
   // Native / interpreter handoff registers
-  priv mut ret : Value
-  priv mut exc : Value
-  priv mut new_target : Value
-  priv mut desc : Desc
-  priv mut keys : Array[Key]
+  mut ret : Value
+  mut exc : Value
+  mut new_target : Value
+  mut desc : Desc
+  mut keys : Array[Key]
 
   // Interpreter state
-  priv stack : Array[Value]
-  priv mut top : UInt32
-  priv frames : Array[Frame]
-  priv code : Array[UInt32]
-  priv call_positions : Array[(UInt32, UInt32)]
-  priv sites : Array[Site]
-  priv handlers : Array[Handler]
-  priv consts : Array[Value]
-  priv funcs : Array[Func]
-  priv units : Array[ScriptUnit]
-  priv modules : ModuleMap
-  priv mut epoch : UInt32
-  priv mut absent : UInt32
-  priv mut depth : UInt32
-  priv max_depth : UInt32
-  priv mut nesting : UInt32
-  priv max_stack : UInt32
-  priv mut fuel : Int
-  priv mut terminated : Bool
-  priv mut disposed : Bool
-  priv mods : Array[NativeMod]
-  priv mut core_mods : UInt32
-  priv mut quick : Array[Byte]
-  priv mut mod_next : UInt32
-  priv regexp_cache : RegExpCache
+  stack : Array[Value]
+  mut top : UInt32
+  frames : Array[Frame]
+  code : Array[UInt32]
+  call_positions : Array[(UInt32, UInt32)]
+  sites : Array[Site]
+  handlers : Array[Handler]
+  consts : Array[Value]
+  funcs : Array[Func]
+  units : Array[ScriptUnit]
+  modules : ModuleMap
+  mut epoch : UInt32
+  mut absent : UInt32
+  mut depth : UInt32
+  max_depth : UInt32
+  mut nesting : UInt32
+  max_stack : UInt32
+  mut fuel : Int
+  mut terminated : Bool
+  mut disposed : Bool
+  mods : Array[NativeMod]
+  mut core_mods : UInt32
+  mut quick : Array[Byte]
+  mut mod_next : UInt32
+  regexp_cache : RegExpCache
 
   // Realms
-  priv mut realm : UInt32
-  priv intrinsics : Array[Value]
-  priv realms : Array[Realm]
+  mut realm : UInt32
+  intrinsics : Array[Value]
+  realms : Array[Realm]
 
   // Heap (heap.mbt)
-  priv heap : Array[UInt64]
-  priv mut bump : UInt32
-  priv mut bump_end : UInt32
-  priv mut entry : Entry
-  priv young : Array[UInt64]
-  priv mut handed : UInt64
-  priv mut sifted_from : UInt64
-  priv mut sifted_to : UInt64
-  priv free_lists : Array[UInt32]
-  priv runs : Array[UInt64]
-  priv latin : Array[Byte]
-  priv wide : Array[UInt16]
-  priv buffers : Array[Array[Byte]]
-  priv buffer_caps : Array[UInt64]
-  priv free_buffers : Array[UInt32]
-  priv resizable_view_max_bytes : Map[UInt32, UInt64]
-  priv mut buffer_bytes : UInt64
-  priv mut atoms : Array[UInt32]
-  priv mut atom_count : UInt64
-  priv shapes : Array[Shape]
-  priv tables : Array[PropTable]
-  priv mut transitions : Array[Transition]
-  priv mut transition_count : UInt64
-  priv mut index_protos : Bool
+  heap : Array[UInt64]
+  mut bump : UInt32
+  mut bump_end : UInt32
+  mut entry : Entry
+  young : Array[UInt64]
+  mut handed : UInt64
+  mut sifted_from : UInt64
+  mut sifted_to : UInt64
+  free_lists : Array[UInt32]
+  runs : Array[UInt64]
+  latin : Array[Byte]
+  wide : Array[UInt16]
+  buffers : Array[Array[Byte]]
+  buffer_caps : Array[UInt64]
+  free_buffers : Array[UInt32]
+  resizable_view_max_bytes : Map[UInt32, UInt64]
+  mut buffer_bytes : UInt64
+  mut atoms : Array[UInt32]
+  mut atom_count : UInt64
+  shapes : Array[Shape]
+  tables : Array[PropTable]
+  mut transitions : Array[Transition]
+  mut transition_count : UInt64
+  mut index_protos : Bool
 
   // GC state
-  priv mut no_gc : UInt32
-  priv mut open : Bool
-  priv mut gc_stress : Bool
-  priv mut gc_due : Bool
-  priv mut full_due : Bool
-  priv mut debt : UInt64
-  priv mut gc_at : UInt64
-  priv gc_min : UInt64
-  priv mut metadata_bytes : UInt64
-  priv mut module_bytes : UInt64
-  priv mut live_bytes : UInt64
-  priv mut heap_limit : UInt64
-  priv mut out_of_memory : Bool
-  priv mut gc_count : UInt64
-  priv marks : Array[UInt32]
-  priv weak : Array[UInt32]
-  priv kept : Set[UInt64]
-  priv live_chars : Array[UInt64]
-  priv live_wide : Array[UInt64]
-  priv roots : Array[Value]
-  priv root_alive : Array[Bool]
-  priv root_gen : Array[UInt32]
-  priv serial : UInt32
-  priv free_roots : Array[UInt32]
+  mut no_gc : UInt32
+  mut open : Bool
+  mut gc_stress : Bool
+  mut gc_due : Bool
+  mut full_due : Bool
+  mut debt : UInt64
+  mut gc_at : UInt64
+  gc_min : UInt64
+  mut metadata_bytes : UInt64
+  mut module_bytes : UInt64
+  mut live_bytes : UInt64
+  mut heap_limit : UInt64
+  mut out_of_memory : Bool
+  mut gc_count : UInt64
+  marks : Array[UInt32]
+  weak : Array[UInt32]
+  kept : Set[UInt64]
+  live_chars : Array[UInt64]
+  live_wide : Array[UInt64]
+  roots : Array[Value]
+  root_alive : Array[Bool]
+  root_gen : Array[UInt32]
+  serial : UInt32
+  free_roots : Array[UInt32]
 
   // Jobs, private slots, symbols, misc
-  priv jobs : Array[Job]
-  priv mut running_jobs : Bool
-  priv mut promise_mod : UInt32
-  priv private_slots : Map[UInt32, Value]
-  priv mut class_mod : UInt32
-  priv mut next_job : Int
-  priv unhandled : Array[Value]
-  priv mut async_result : Value
-  priv exotic_mod : ExoticMod
-  priv symbol_registry : Array[Value]
-  priv symbol_buckets : Map[UInt32, Array[Value]]
-  priv symbol_set : Set[UInt64]
-  priv joining : Array[Value]
-  priv mut random : UInt64
-  priv mut date_zone : @date.Zone
-  priv mut now_ms_val : Double
-  priv mut clock_fn : (() -> Double)?
+  jobs : Array[Job]
+  mut running_jobs : Bool
+  mut promise_mod : UInt32
+  private_slots : Map[UInt32, Value]
+  mut class_mod : UInt32
+  mut next_job : Int
+  unhandled : Array[Value]
+  mut async_result : Value
+  exotic_mod : ExoticMod
+  symbol_registry : Array[Value]
+  symbol_buckets : Map[UInt32, Array[Value]]
+  symbol_set : Set[UInt64]
+  joining : Array[Value]
+  mut random : UInt64
+  mut date_zone : @date.Zone
+  mut now_ms_val : Double
+  mut clock_fn : (() -> Double)?
 }
 
 ///|

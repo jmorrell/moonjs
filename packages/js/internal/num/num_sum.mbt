@@ -5,16 +5,16 @@
 /// An exact sum of doubles: a fixed-point number wide enough for all of them,
 /// in digits of 32 bits kept in 64-bit words so that carries can wait.
 #derive(Eq, Debug)
-pub struct ExactSum {
+struct ExactSum {
   /// Digit `i` stands for 2^(32 i - 1088).
-  priv digits : FixedArray[Int64]
+  digits : FixedArray[Int64]
   /// Additions since the last carry.
-  priv mut pending : UInt32
+  mut pending : UInt32
   /// Whether anything but -0 was added.
-  priv mut any : Bool
-  priv mut plus_inf : Bool
-  priv mut minus_inf : Bool
-  priv mut nan : Bool
+  mut any : Bool
+  mut plus_inf : Bool
+  mut minus_inf : Bool
+  mut nan : Bool
 }
 
 ///|

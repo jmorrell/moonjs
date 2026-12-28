@@ -895,9 +895,9 @@ pub fn Runtime::eval_to_string(
 /// Pre-compiled, immutable ECMAScript script bytecode that can be linked and
 /// executed across multiple `Runtime` instances without re-lexing, re-parsing,
 /// or re-compiling AST nodes, and serialized via `to_bytes` / `from_bytes`.
-pub struct CompiledScript {
-  priv precompiled : PreCompiledUnit
-  priv name : String
+struct CompiledScript {
+  precompiled : PreCompiledUnit
+  name : String
 }
 
 ///|
